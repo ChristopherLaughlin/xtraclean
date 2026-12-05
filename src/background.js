@@ -1,21 +1,17 @@
 /* ============================================================================
  * XtraClean — background service worker
  *
- * Pure scheduler. It owns no data and talks to no server. Its only jobs:
- *   1. Keep a daily alarm so Auto-Clean rules get a chance to run.
- *   2. When the alarm fires, nudge an open x.com tab to run the rule (the actual
- *      deletion happens in the content script, inside your real session).
- *   3. Show a desktop notification when a job finishes (nice touch, optional).
- *
- * All deletion logic lives in the content script so it runs with your real
- * cookies — the background never touches your account directly.
+ * Pure scheduler & badge coordinator. Owns no user data and talks to no server:
+ *   1. Keeps a 6h alarm so Auto-Clean rules get a chance to run.
+ *   2. Nudges an open x.com tab (or records a pending flag if none are ready).
+ *   3. Surfaces desktop notifications when jobs finish and live toolbar badge
+ *      counts while a deletion job is running or rate-limited.
  * ========================================================================== */
 
 const SETTINGS_KEY = 'xtraclean_settings_v1';
 const ALARM = 'xtraclean-autoclean';
 
 chrome.runtime.onInstalled.addListener(() => {
-  // fire ~every 6h; the content script decides if a rule is actually "due"
   chrome.alarms.create(ALARM, { periodInMinutes: 360, delayInMinutes: 1 });
 });
 chrome.runtime.onStartup.addListener(() => {
@@ -30,7 +26,6 @@ chrome.alarms.onAlarm.addListener(async (a) => {
   await nudgeOpenTab();
 });
 
-// Find an open x.com/twitter.com tab and ask its content script to run.
 async function nudgeOpenTab() {
   const tabs = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
   let delivered = false;
@@ -42,13 +37,11 @@ async function nudgeOpenTab() {
     } catch (e) { /* tab discarded or not ready; try next */ }
   }
   if (!delivered) {
-    // No ready X tab open — leave a breadcrumb; content script runs next time you open X.
     await chrome.storage.local.set({ xtraclean_autoclean_pending: true });
   }
 }
 
-// Content script reports results → surface a desktop notification.
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === 'XC_NOTIFY') {
     try {
       chrome.notifications.create({
@@ -58,6 +51,18 @@ chrome.runtime.onMessage.addListener((msg) => {
         message: msg.message || '',
         priority: 1,
       });
+    } catch (e) {}
+  }
+  if (msg?.type === 'XC_BADGE' && chrome.action && chrome.action.setBadgeText) {
+    try {
+      const tabId = sender?.tab?.id;
+      const text = String(msg.text || '').slice(0, 4);
+      chrome.action.setBadgeText(tabId != null ? { text, tabId } : { text });
+      if (msg.color && chrome.action.setBadgeBackgroundColor) {
+        chrome.action.setBadgeBackgroundColor(
+          tabId != null ? { color: msg.color, tabId } : { color: msg.color }
+        );
+      }
     } catch (e) {}
   }
 });

@@ -7,43 +7,64 @@
   <style>
     :root { color-scheme: dark; }
     * { box-sizing: border-box; margin: 0; }
-    body { width: 320px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d1117; color: #e6edf3; padding: 16px; }
+    body { width: 332px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d1117; color: #e6edf3; padding: 16px; }
     .top { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
     .logo { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg,#2dd4bf,#8b5cf6); display:grid; place-items:center; flex:none;}
     .logo svg { width: 22px; height: 22px; }
-    h1 { font-size: 16px; }
+    h1 { font-size: 16px; display:flex; align-items:center; gap:6px; }
+    .ver { font-size: 10px; color: #7ee3c7; background: rgba(45,212,191,.12); border:1px solid rgba(45,212,191,.28); padding: 1px 6px; border-radius: 10px; font-weight: 700; }
     .tag { font-size: 11px; color: #8b95a5; margin-top: 1px; }
-    .priv { font-size: 11px; color: #7ee3c7; background: rgba(45,212,191,.08); border:1px solid rgba(45,212,191,.2); padding:8px 10px; border-radius:8px; margin-bottom:12px; line-height:1.4; }
-    .cta { display:block; width:100%; text-align:center; border:none; cursor:pointer; background: linear-gradient(135deg,#2dd4bf,#14b8a6); color:#04201b; font-weight:700; padding:12px; border-radius:10px; font-size:14px;}
+    .priv { font-size: 11px; color: #7ee3c7; background: rgba(45,212,191,.08); border:1px solid rgba(45,212,191,.2); padding:8px 10px; border-radius:8px; margin-bottom:10px; line-height:1.4; }
+    .stats { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:12px; }
+    .stat { background:#0a0e15; border:1px solid #232a36; border-radius:9px; padding:8px 10px; }
+    .stat small { display:block; font-size:9.5px; color:#8b95a5; text-transform:uppercase; letter-spacing:.4px; }
+    .stat b { display:block; font-size:13px; color:#e6edf3; margin-top:2px; }
+    .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#3a4658; margin-right:5px; vertical-align:middle; }
+    .dot.on { background:#2dd4bf; box-shadow:0 0 6px #2dd4bf; }
+    .job { font-size:11.5px; color:#f0c674; background:rgba(240,198,116,.08); border:1px solid rgba(240,198,116,.3); padding:8px 10px; border-radius:8px; margin-bottom:10px; display:none; }
+    .job.show { display:block; }
+    .cta { display:block; width:100%; text-align:center; border:none; cursor:pointer; background: linear-gradient(135deg,#2dd4bf,#14b8a6); color:#04201b; font-weight:700; padding:11px; border-radius:10px; font-size:14px;}
     .cta:hover{ filter:brightness(1.08); }
-    .cta:disabled{ opacity:.6; cursor:default; }
-    .how { font-size:11.5px; color:#9aa6b6; line-height:1.55; margin-top:12px; background:rgba(255,255,255,.03); border:1px solid #232a36; border-radius:8px; padding:10px 12px;}
+    .quick { display:flex; gap:6px; margin-top:8px; }
+    .qbtn { flex:1; background:#161c28; border:1px solid #2a3240; color:#cdd6e0; padding:7px 6px; border-radius:8px; font-size:11px; font-weight:600; cursor:pointer; }
+    .qbtn:hover { border-color:#2dd4bf; color:#fff; }
+    .how { font-size:11px; color:#9aa6b6; line-height:1.5; margin-top:11px; background:rgba(255,255,255,.03); border:1px solid #232a36; border-radius:8px; padding:9px 11px;}
     .how b{ color:#cdd6e0; }
-    .broom{ display:inline-grid; place-items:center; width:18px;height:18px;border-radius:6px;background:linear-gradient(135deg,#2dd4bf,#8b5cf6);vertical-align:-4px;}
-    .broom svg{width:12px;height:12px}
-    .muted{ font-size:10.5px; color:#7e8aa0; text-align:center; margin-top:12px; line-height:1.5;}
+    kbd { background:#1b2230; border:1px solid #2a3240; border-radius:4px; padding:0 4px; font-size:10px; color:#e6edf3; font-family:ui-monospace,Menlo,monospace; }
+    .muted{ font-size:10.5px; color:#7e8aa0; text-align:center; margin-top:10px; line-height:1.45;}
   </style>
 </head>
 <body>
   <div class="top">
     <div class="logo"><svg viewBox="0 0 24 24" fill="none"><path d="M5 12l4 4L19 6" stroke="#04201b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <div>
-      <h1>XtraClean</h1>
+      <h1>XtraClean <span class="ver" id="ver">v2.0</span></h1>
       <div class="tag">Bulk-delete your X activity, privately</div>
     </div>
   </div>
 
-  <div class="priv">🔒 Runs entirely in your browser. Nothing is ever uploaded.</div>
+  <div class="priv">🔒 100% local in your browser. Zero servers, zero uploads.</div>
+
+  <div class="job" id="jobBanner"></div>
+
+  <div class="stats">
+    <div class="stat"><small>Auto-Clean</small><b id="acState"><span class="dot"></span>Off</b></div>
+    <div class="stat"><small>Deleted history</small><b id="delCount">0 items</b></div>
+  </div>
 
   <button class="cta" id="open">Open XtraClean</button>
 
-  <div class="how" id="how">
-    This opens the control panel on X. You can also click the
-    <span class="broom"><svg viewBox="0 0 24 24" fill="none"><path d="M5 12l4 4L19 6" stroke="white" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-    <b>XtraClean button</b> at the <b>bottom-right of any X page</b> any time.
+  <div class="quick" id="quickRow">
+    <button class="qbtn" data-nav="profile">Profile</button>
+    <button class="qbtn" data-nav="replies">Replies</button>
+    <button class="qbtn" data-nav="likes">Likes</button>
   </div>
 
-  <div class="muted">Free &amp; open. No account, no servers.<br/>Tip: back up before deleting — it's permanent.</div>
+  <div class="how" id="how">
+    Click the bottom-right <b>XtraClean button</b> on any X page, or press <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd> to toggle the panel (<kbd>Esc</kbd> closes it).
+  </div>
+
+  <div class="muted">Free &amp; open source · Dry-run simulator &amp; offline backup built in</div>
 
   <script src="popup.js"></script>
 </body>

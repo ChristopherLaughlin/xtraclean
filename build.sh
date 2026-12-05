@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build a Chrome Web Store-ready zip containing ONLY the files the extension ships.
-# Excludes dev-only files (serve.js, docs/, .claude/, *.md, dist/).
+# Excludes dev-only files (serve.js, docs/, test/, .github/, *.md, dist/).
 set -e
 cd "$(dirname "$0")"
 
@@ -14,8 +14,7 @@ zip -r "$OUT" \
   manifest.json \
   icons \
   popup \
-  src/content.js \
-  src/background.js \
+  src \
   -x "*.DS_Store" >/dev/null
 
 echo "Built $OUT"
