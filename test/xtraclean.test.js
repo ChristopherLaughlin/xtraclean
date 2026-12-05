@@ -8,7 +8,7 @@ const vm = require('vm');
 const zlib = require('zlib');
 
 const ROOT = path.resolve(__dirname, '..');
-const CORE_FILES = ['zip.js', 'filters.js', 'triage.js', 'export.js', 'xapi.js'];
+const CORE_FILES = ['zip.js', 'filters.js', 'triage.js', 'export.js', 'xapi.js', 'ux.js'];
 const CONTENT_PATH = path.join(ROOT, 'src', 'content.js');
 const BG_PATH = path.join(ROOT, 'src', 'background.js');
 
@@ -17,6 +17,7 @@ const FiltersMod = require(path.join(ROOT, 'src', 'core', 'filters.js'));
 const TriageMod = require(path.join(ROOT, 'src', 'core', 'triage.js'));
 const ExportMod = require(path.join(ROOT, 'src', 'core', 'export.js'));
 const XApiMod = require(path.join(ROOT, 'src', 'core', 'xapi.js'));
+const UxMod = require(path.join(ROOT, 'src', 'core', 'ux.js'));
 
 // Load all content_scripts (core modules + src/content.js) inside a clean VM.
 function loadExtension(overrides = {}) {
@@ -104,7 +105,7 @@ function loadExtension(overrides = {}) {
     `globalThis.__XC = {
       VERSION, api, detectHandle, isOwnProfilePage, pageContext, scrapeArticle, liveScan,
       importArchiveFiles, applyFilters, protectSingleItem, runQueue, clearBookmarks, wipeUsers,
-      dmScanAll, dmDeleteSelected, applyPreset, triageDeleteSelected, runTriage, runDiagnostics,
+      dmScanAll, dmDeleteSelected, startGoal, goToStep, triageDeleteSelected, runTriage, runDiagnostics,
       loadPersisted, persist, clearPersisted, compactItemsForStorage,
       recordDeletedKey, saveDeletedKeys, clearDeletedKeys,
       itemKey, State, Settings, maybeRunAutoClean,
@@ -229,6 +230,7 @@ async function main() {
       'src/core/triage.js',
       'src/core/export.js',
       'src/core/xapi.js',
+      'src/core/ux.js',
       'src/content.js',
     ]);
     assert(XApiMod.validateAdapter(adapter), 'docs/adapter.json must pass validation');
@@ -701,6 +703,58 @@ async function main() {
     onMsgCb({ type: 'XC_BADGE', text: '42', color: '#14b8a6' }, { tab: { id: 7 } });
     assert.strictEqual(badgeCalls[0].text, '42');
     assert.strictEqual(badgeCalls[0].tabId, 7);
+  });
+
+  // --- Core: ux.js & Guided 3-Step Flow ---
+  await test('ux.needsNavigationForGoal routes users automatically from /home to the right X page', async () => {
+    const empty = { total: 0, post: 0, reply: 0, repost: 0, quote: 0, like: 0 };
+    assert.strictEqual(UxMod.needsNavigationForGoal(UxMod.getGoal('unlikeAll'), 'other', empty), 'likes');
+    assert.strictEqual(UxMod.needsNavigationForGoal(UxMod.getGoal('unlikeAll'), 'likes', empty), null);
+    assert.strictEqual(UxMod.needsNavigationForGoal(UxMod.getGoal('older30'), 'other', empty), 'replies');
+    assert.strictEqual(UxMod.needsNavigationForGoal(UxMod.getGoal('triage'), 'other', empty), 'replies');
+    assert.strictEqual(UxMod.needsNavigationForGoal(UxMod.getGoal('older30'), 'other', { total: 5, post: 5, reply: 0, repost: 0, quote: 0, like: 0 }), null);
+  });
+
+  await test('ux.describeSelection, describeAutoClean & humanizeError produce plain-English guidance', async () => {
+    const s = UxMod.describeSelection({ total: 10, post: 6, reply: 4, repost: 0, quote: 0, like: 0 }, 15, false);
+    assert(s.includes('Ready to remove 10 items (6 posts, 4 replies)'));
+    assert(s.includes('Keeping 5 safe'));
+
+    const ac = UxMod.describeAutoClean({ enabled: true, maxAgeDays: 30, posts: true, replies: true, reposts: false, likes: false, everyHours: 24, keepAboveLikes: '50' });
+    assert(ac.includes('Active · Removes posts, replies older than 30 days'));
+    assert(ac.includes('≥ 50 likes'));
+
+    const eAuth = UxMod.humanizeError('auth', 'HTTP 403');
+    assert.strictEqual(eAuth.action, 'reload');
+    const eStale = UxMod.humanizeError('stale', 'Endpoint 404');
+    assert.strictEqual(eStale.action, 'refresh_ids');
+    assert.strictEqual(UxMod.suggestNextStep({ page: 'replies', hadLikes: false, autoCleanEnabled: false }).action, 'goal_likes');
+  });
+
+  await test('startGoal auto-navigates from /home to /alice/likes and stores pending goal for auto-scan', async () => {
+    let navigatedTo = null;
+    const { xc, storage } = loadExtension({
+      location: { host: 'x.com', pathname: '/home', assign: (u) => { navigatedTo = u; } },
+      document: {
+        cookie: 'ct0=abc',
+        querySelector: (sel) => sel === 'a[data-testid="AppTabBar_Profile_Link"]' ? { getAttribute: () => '/alice' } : null,
+        querySelectorAll: () => [],
+      },
+    });
+    await xc.startGoal('unlikeAll');
+    assert.strictEqual(navigatedTo, 'https://x.com/alice/likes');
+    assert.strictEqual(storage.xc_pending_goal, 'unlikeAll');
+    assert.strictEqual(storage.xc_open_on_load, true);
+  });
+
+  await test('startGoal jumps straight to Step 2 Review when items are already loaded', async () => {
+    const { xc } = loadExtension();
+    xc.State.items = [
+      { id: '1', kind: 'tweet', type: 'post', text: 'old', time: '2020-01-01T00:00:00Z', likes: 0 },
+    ];
+    await xc.startGoal('older30');
+    assert.strictEqual(xc.State.step, 2);
+    assert.strictEqual(xc.State.queue.length, 1);
   });
 
   console.log(`\nALL ${passed} TESTS PASSED!`);
