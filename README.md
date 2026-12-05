@@ -34,35 +34,21 @@ breakdown.
 
 ---
 
-## Features
+## Features (v2.0)
 
-- **⚡ Quick Actions** — one tap for the jobs everyone wants: *Delete all posts*,
-  *Delete all replies*, *Unlike everything*, *Older than 1 year / 30 days*, or the
-  big red **Wipe EVERYTHING**. Each sets the filters and jumps you to preview.
-- **🤖 Auto-Clean (set & forget)** — define a rule once ("delete anything older
-  than 30 days") and XtraClean enforces it automatically whenever you open X,
-  with a daily background reminder so nothing piles up. Choses types, age, and a
-  "keep anything with ≥ N likes" safety net.
-- **✉️ Direct Messages** — scan your whole inbox and wipe entire conversations
-  in bulk (one-to-one *and* group DMs).
+- **⚡ Quick Actions & Context Bar** — one-click jumps to **Posts / Replies / Likes** plus one-tap presets (*Delete all posts*, *Delete replies*, *Unlike everything*, *Older than 1 year / 30 days*, or **Wipe EVERYTHING**).
+- **🧪 Dry-Run Simulator** — test your exact filters, protections, and queue end-to-end with **zero requests to X** before deleting anything for real.
+- **🧠 Smart Triage + Privacy / PII Leak Scanner** — 100% on-device heuristic scanner flags leaked **emails, phone numbers, API keys/secrets, PII**, profanity, hostility, political takes, and promo spam, with category filters and optional on-device **Gemini Nano** AI refinement.
+- **🤖 Auto-Clean (set & forget)** — sweeps old content automatically when you navigate to your profile inside X's SPA or on a schedule, with a safety net to keep popular posts.
+- **✉️ Direct Messages** — scans **both primary inbox & message requests**, filters by `@handle`/group, and wipes selected conversations in bulk with automatic HTTP 429 retries.
 - **Two ways to find content**
-  - **Scan this page** — auto-scrolls your Profile / Replies / Likes and collects
-    everything visible. No download needed.
-  - **Import archive** — drop your official `tweets.js` / `like.js` to reach
-    **every post you've ever made**, past the 3,200 limit.
-- **Powerful filters** — date range, keyword or **regex**, type
-  (post / reply / repost / quote / like), media (only / none), and engagement
-  (*keep anything with ≥ N likes*).
-- **Protect rules** — never touch your **pinned** post or a list of specific IDs.
-- **Dry-run preview** — see the exact count and a sample before anything happens.
-- **Backup before you burn** — export matched items to JSON in one click (solves
-  the "I accidentally deleted my memories" problem).
-- **Smart rate-limit engine** — reads X's `x-rate-limit-reset`, auto-pauses with
-  a countdown, and resumes on its own.
-- **Resumable** — big jobs checkpoint to local storage and survive page reloads
-  and browser restarts.
-- **Live dashboard** — deleted / remaining / failed counts, progress bar, ETA,
-  and an activity log.
+  - **Live MutationObserver scan** — auto-scrolls your Profile / Replies / Likes and captures virtualized tweets as they render.
+  - **Streaming ZIP64 archive import** — drag-and-drop your official multi-GB X `.zip` archive (no unzipping, no RAM spikes), `tweets.js` / `like.js`, or an XtraClean `.json` backup to reach **every post past the 3,200 limit**.
+- **Interactive Preview & Real-Time Filters** — date range, keyword/regex include, **keep-if-contains** exclude rules, type, media, engagement threshold, pinned protection, live breakdown pills, preview search, and one-click **🛡️ Protect** per post.
+- **Backup in 3 formats before you burn** — self-contained offline searchable **HTML archive** (with stats, date range, pagination, and light/dark toggle), **CSV** (Excel / Google Sheets), and re-importable **JSON**.
+- **Proactive Rate-Limit Engine & Self-Healing X Endpoints** — reads X's live `x-rate-limit-remaining` / `x-rate-limit-reset` headers to pace smoothly *before* hitting 429, auto-discovers live Webpack & `x-web` Relay query IDs, and rotates on 404.
+- **Restart-Safe & Remembered History** — compacts large queues to fit cleanly in local storage, remembers deleted IDs so re-imported archives skip already-deleted posts, and displays a live remaining count badge on the minimized button and toolbar icon.
+- **🩺 Built-in Diagnostics & Rule Portability** — inspect session/endpoint health, force-refresh X query IDs, export redacted diagnostics, and export/import your filter rules & protected IDs. Press `Alt+Shift+X` to toggle the panel (`Esc` to close).
 
 ---
 
