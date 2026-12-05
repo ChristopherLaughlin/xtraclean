@@ -34,21 +34,16 @@ breakdown.
 
 ---
 
-## Features (v2.0)
+## Features (v3.0 — Guided & Effortless)
 
-- **⚡ Quick Actions & Context Bar** — one-click jumps to **Posts / Replies / Likes** plus one-tap presets (*Delete all posts*, *Delete replies*, *Unlike everything*, *Older than 1 year / 30 days*, or **Wipe EVERYTHING**).
-- **🧪 Dry-Run Simulator** — test your exact filters, protections, and queue end-to-end with **zero requests to X** before deleting anything for real.
-- **🧠 Smart Triage + Privacy / PII Leak Scanner** — 100% on-device heuristic scanner flags leaked **emails, phone numbers, API keys/secrets, PII**, profanity, hostility, political takes, and promo spam, with category filters and optional on-device **Gemini Nano** AI refinement.
-- **🤖 Auto-Clean (set & forget)** — sweeps old content automatically when you navigate to your profile inside X's SPA or on a schedule, with a safety net to keep popular posts.
-- **✉️ Direct Messages** — scans **both primary inbox & message requests**, filters by `@handle`/group, and wipes selected conversations in bulk with automatic HTTP 429 retries.
-- **Two ways to find content**
-  - **Live MutationObserver scan** — auto-scrolls your Profile / Replies / Likes and captures virtualized tweets as they render.
-  - **Streaming ZIP64 archive import** — drag-and-drop your official multi-GB X `.zip` archive (no unzipping, no RAM spikes), `tweets.js` / `like.js`, or an XtraClean `.json` backup to reach **every post past the 3,200 limit**.
-- **Interactive Preview & Real-Time Filters** — date range, keyword/regex include, **keep-if-contains** exclude rules, type, media, engagement threshold, pinned protection, live breakdown pills, preview search, and one-click **🛡️ Protect** per post.
-- **Backup in 3 formats before you burn** — self-contained offline searchable **HTML archive** (with stats, date range, pagination, and light/dark toggle), **CSV** (Excel / Google Sheets), and re-importable **JSON**.
-- **Proactive Rate-Limit Engine & Self-Healing X Endpoints** — reads X's live `x-rate-limit-remaining` / `x-rate-limit-reset` headers to pace smoothly *before* hitting 429, auto-discovers live Webpack & `x-web` Relay query IDs, and rotates on 404.
-- **Restart-Safe & Remembered History** — compacts large queues to fit cleanly in local storage, remembers deleted IDs so re-imported archives skip already-deleted posts, and displays a live remaining count badge on the minimized button and toolbar icon.
-- **🩺 Built-in Diagnostics & Rule Portability** — inspect session/endpoint health, force-refresh X query IDs, export redacted diagnostics, and export/import your filter rules & protected IDs. Press `Alt+Shift+X` to toggle the panel (`Esc` to close).
+- **🧭 Guided 3-Step Flow (Pick Goal → Review & Back Up → Clean)** — zero jargon, zero dead ends. Tap any plain-English goal from *anywhere* on X and XtraClean automatically navigates to the right page (Posts & Replies or Likes), scans for you, and opens a ready-to-review preview before anything is deleted.
+- **🛡️ Safe Inline Confirmations & 🧪 Dry-Run Simulator** — sleek in-panel confirmation dialogs (never jarring browser popups), one-click **Keep** buttons on every post, a prominent 1-click backup step, and a **Safe test (Dry Run)** mode that simulates your full cleanup with **zero network calls to X**.
+- **🔐 Privacy & Regret Scanner** — 100% on-device scanner automatically collects your posts and highlights leaked **emails, phone numbers, API keys/secrets, PII**, profanity, hostility, political takes, and promo spam — with category filters, one-click Keep, and optional on-device **Gemini Nano** AI refinement.
+- **📦 Effortless Streaming ZIP64 Archive Import** — built-in 2-step guide with a direct link to X’s archive page plus a drag-and-drop dropzone for multi-GB `.zip` archives, `tweets.js`, `like.js`, and XtraClean `.json` backups (reaches every post past the 3,200 limit).
+- **⤓ Backup in 3 Formats** — self-contained offline searchable **HTML archive** (stats, date filters, paginated load-more, dark/light toggle), **CSV** (Excel / Google Sheets), and re-importable **JSON**.
+- **🤖 Auto-Clean (Set & Forget)** — live plain-English schedule preview, sweeps automatically when you visit your profile inside X’s SPA.
+- **✉️ Direct Messages** — scans both main inbox & message requests, filters by `@handle`, 1:1/groups, and age (`30d+` / `1y+`), with automatic HTTP 429 retries.
+- **🩺 Proactive Rate-Limit Engine & Plain-English Recovery** — reads `x-rate-limit-remaining` to pace smoothly *before* hitting 429, auto-discovers Webpack & `x-web` Relay query IDs, translates errors into plain English with 1-click fix buttons, compacts resumable jobs for PC restarts, remembers deleted IDs, and shows live badges on the minimized button and toolbar icon. Press `Alt+Shift+X` anytime (`Esc` to close).
 
 ---
 

@@ -1,4 +1,4 @@
-// Popup v2.0: live status dashboard + one-click panel launcher & quick navigation.
+// Popup v3.0: status dashboard + one-click guided goal launcher.
 const btn = document.getElementById('open');
 const how = document.getElementById('how');
 const verEl = document.getElementById('ver');
@@ -14,10 +14,12 @@ try {
 
 const isX = (u) => /^https:\/\/(x|twitter)\.com\//.test(u || '');
 
-function openOnTab(tab, navTarget = null) {
-  chrome.tabs.sendMessage(tab.id, { type: 'XC_OPEN_PANEL', nav: navTarget }, () => {
+function openOnTab(tab, goalId = null) {
+  chrome.tabs.sendMessage(tab.id, { type: 'XC_OPEN_PANEL', goal: goalId }, () => {
     if (chrome.runtime.lastError) {
-      chrome.storage.local.set({ xc_open_on_load: true }, () => {
+      const payload = { xc_open_on_load: true };
+      if (goalId) payload.xc_pending_goal = goalId;
+      chrome.storage.local.set(payload, () => {
         chrome.tabs.reload(tab.id);
         window.close();
       });
@@ -27,17 +29,16 @@ function openOnTab(tab, navTarget = null) {
   });
 }
 
-function focusAndOpen(tab, navTarget = null) {
+function focusAndOpen(tab, goalId = null) {
   if (tab.windowId != null && chrome.windows && chrome.windows.update) {
     chrome.windows.update(tab.windowId, { focused: true }, () => {
-      chrome.tabs.update(tab.id, { active: true }, () => openOnTab(tab, navTarget));
+      chrome.tabs.update(tab.id, { active: true }, () => openOnTab(tab, goalId));
     });
   } else {
-    chrome.tabs.update(tab.id, { active: true }, () => openOnTab(tab, navTarget));
+    chrome.tabs.update(tab.id, { active: true }, () => openOnTab(tab, goalId));
   }
 }
 
-// Hydrate live status from chrome.storage.local
 chrome.storage.local.get(['xtraclean_settings_v1', 'xtraclean_state_v2', 'xtraclean_deleted_v1'], (data) => {
   const s = data && data.xtraclean_settings_v1;
   if (s && s.autoClean && s.autoClean.enabled && acStateEl) {
@@ -49,7 +50,7 @@ chrome.storage.local.get(['xtraclean_settings_v1', 'xtraclean_state_v2', 'xtracl
 
   const st = data && data.xtraclean_state_v2;
   if (st && st.queue && st.queue.length && (st.status === 'running' || st.status === 'paused') && jobBanner) {
-    jobBanner.textContent = `⏸ Saved job: ${st.queue.length.toLocaleString()} item(s) remaining — open XtraClean to resume.`;
+    jobBanner.textContent = `⏸ Saved job: ${st.queue.length.toLocaleString()} item(s) left — click Open XtraClean to resume.`;
     jobBanner.classList.add('show');
   }
 });
@@ -70,8 +71,8 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       btn.textContent = 'Open XtraClean on X';
       btn.onclick = () => focusAndOpen(xs[0]);
     } else {
-      btn.textContent = 'Open X to get started';
-      how.innerHTML = 'You need to be on <b>x.com</b>. This opens it for you and launches XtraClean automatically.';
+      btn.textContent = 'Open X & Start Cleaning';
+      how.innerHTML = 'Opens <b>x.com</b> and launches the guided 3-step panel automatically.';
       btn.onclick = () => {
         chrome.storage.local.set({ xc_open_on_load: true }, () => {
           chrome.tabs.create({ url: 'https://x.com/home' });
@@ -83,13 +84,13 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
 });
 
 if (quickRow) {
-  quickRow.querySelectorAll('button[data-nav]').forEach((b) => {
+  quickRow.querySelectorAll('button[data-goal]').forEach((b) => {
     b.onclick = () => {
-      const nav = b.dataset.nav;
+      const goal = b.dataset.goal;
       if (targetXTab) {
-        focusAndOpen(targetXTab, nav);
+        focusAndOpen(targetXTab, goal);
       } else {
-        chrome.storage.local.set({ xc_open_on_load: true }, () => {
+        chrome.storage.local.set({ xc_open_on_load: true, xc_pending_goal: goal }, () => {
           chrome.tabs.create({ url: 'https://x.com/home' });
           window.close();
         });

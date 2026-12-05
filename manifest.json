@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "XtraClean — Bulk Delete X / Twitter Activity",
-  "version": "2.0.0",
-  "description": "Bulk-delete your X/Twitter posts, replies, reposts, likes & DMs. Dry-run simulator, PII triage, ZIP64 archive import, offline HTML/CSV backup. 100% local & free.",
+  "version": "3.0.0",
+  "description": "The easiest private way to bulk-delete X/Twitter posts, replies, reposts, likes & DMs. Guided 3-step flow, dry-run preview, privacy scanner & offline backup. 100% local & free.",
   "permissions": ["storage", "alarms", "notifications"],
   "host_permissions": [
     "https://x.com/*",
@@ -43,6 +43,7 @@
         "src/core/triage.js",
         "src/core/export.js",
         "src/core/xapi.js",
+        "src/core/ux.js",
         "src/content.js"
       ],
       "run_at": "document_idle",
