@@ -33,14 +33,17 @@ chrome.alarms.onAlarm.addListener(async (a) => {
 // Find an open x.com/twitter.com tab and ask its content script to run.
 async function nudgeOpenTab() {
   const tabs = await chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] });
-  if (!tabs.length) {
-    // No tab open — leave a breadcrumb; content script runs next time you open X.
-    chrome.storage.local.set({ xtraclean_autoclean_pending: true });
-    return;
-  }
+  let delivered = false;
   for (const t of tabs) {
-    try { await chrome.tabs.sendMessage(t.id, { type: 'XC_AUTOCLEAN_RUN', source: 'alarm' }); break; }
-    catch (e) { /* tab not ready; try next */ }
+    try {
+      await chrome.tabs.sendMessage(t.id, { type: 'XC_AUTOCLEAN_RUN', source: 'alarm' });
+      delivered = true;
+      break;
+    } catch (e) { /* tab discarded or not ready; try next */ }
+  }
+  if (!delivered) {
+    // No ready X tab open — leave a breadcrumb; content script runs next time you open X.
+    await chrome.storage.local.set({ xtraclean_autoclean_pending: true });
   }
 }
 
