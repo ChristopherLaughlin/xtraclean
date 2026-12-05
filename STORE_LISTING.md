@@ -7,59 +7,40 @@ Copy/paste these into the Developer Dashboard fields.
 ## Name
 XtraClean — Bulk Delete X / Twitter Activity
 
-## Summary (132 chars max)
-Privately bulk-delete your X/Twitter posts, replies, reposts, likes & DMs. 100% local — your data never leaves your browser. Free.
+## Summary (132 chars max — matches `manifest.json` description: 123 chars)
+Bulk-delete X/Twitter posts, replies, reposts, likes & DMs in 3 guided steps. Dry-run preview, privacy scan & local backup.
 
 ## Category
 Productivity (alt: Social & Communication)
 
 ## Description
-Take back control of your X/Twitter history. XtraClean bulk-deletes your posts,
-replies, reposts, likes, and DM conversations — privately, completely, and for free.
+Take back control of your X/Twitter history — effortlessly, privately, and for free.
 
-Unlike subscription web tools, XtraClean runs entirely inside your own logged-in
-browser session. Your data never touches a server (there isn't one). It does
-exactly what you'd do by hand — click "Delete" — just thousands of times, with
-smart filters and rate-limit handling.
+XtraClean bulk-deletes your posts, replies, reposts, quotes, likes, DM conversations, bookmarks, mutes, and blocks straight from your own browser. Unlike paid cloud deleters, there is no XtraClean server and no OAuth grant — everything runs 100% locally in your logged-in x.com tab.
 
-★ One-tap Quick Actions — "Delete all posts," "Unlike everything," "Older than 30
-days," or "Wipe everything."
-★ Powerful filters — date range, keyword/regex, type (post/reply/repost/quote),
-media, and "keep anything with ≥ N likes."
-★ Auto-Clean — set a rule once ("delete anything older than 30 days") and it runs
-automatically.
-★ Direct Messages — scan your inbox and wipe whole conversations.
-★ Back up before you delete — export matched items to JSON in one click.
-★ Beats the 3,200 limit — import your official X archive for a complete wipe.
-★ Smart & resilient — auto-pauses on rate limits, resumes after reloads, and only
-counts a deletion when X actually confirms it.
+★ Guided 3-Step Flow (Pick Goal → Review & Back Up → Clean) — tap a plain-English goal from anywhere on X and XtraClean automatically opens the right page, scans, and previews before deleting anything.
+★ Safe Dry-Run Simulator & 1-Click Keep — test your cleanup with zero changes to X first, protect favorite posts (and your pinned post) in one tap, and save an offline backup before deleting.
+★ Privacy & Regret Scanner — 100% on-device scanner highlights leaked emails, phone numbers, API keys/secrets, profanity, and risky old posts, with optional Chrome on-device AI refinement.
+★ Streaming ZIP64 Archive Import — drop your official X archive .zip directly (no unzipping needed!) to delete every post past X's 3,200 live-scroll limit without freezing Chrome.
+★ 3 Backup Formats — searchable offline HTML archive (light/dark, date filters), Excel/Sheets CSV, and re-importable JSON.
+★ Auto-Clean, DMs & More — set automatic profile sweeps, wipe main & request DM conversations by age or handle, and clear bookmarks, mutes, and blocks in one click.
+★ Built for Reliability — reads X's live rate-limit headers to pace smoothly before 429s, self-heals rotated X endpoints locally, and checkpoints progress so you can pause and resume after restarting your computer.
 
-100% local. No account. No servers. No subscription. Free and open.
+100% local. Zero external servers. No account. No subscription. Free and open source.
 
 Not affiliated with or endorsed by X Corp.
 
 ---
 
 ## Single purpose (required field)
-XtraClean has one purpose: to let a user bulk-delete their own activity (posts,
-replies, reposts, likes, and DM conversations) on X / Twitter, from within their
-own browser session.
+XtraClean has one purpose: to let a user privately bulk-delete and back up their own activity (posts, replies, reposts, quotes, likes, DM conversations, bookmarks, mutes, and blocks) on X / Twitter from within their own browser session.
 
 ## Permission justifications (required, per item)
-- **storage**: Persist the user's filter settings and Auto-Clean rules, and save
-  deletion-job progress locally so large jobs can resume after a page reload.
-- **alarms**: Schedule the optional Auto-Clean feature to run on an interval.
-- **notifications**: Notify the user when a deletion job completes.
-- **host permission — x.com / twitter.com**: Required to read the user's own
-  timeline and call X's delete/unrepost/unlike endpoints within the user's
-  authenticated session. This is the core function.
-- **host permission — abs.twimg.com**: Read X's public JavaScript bundle to
-  resolve X's current API operation identifiers (which X rotates). Data is only
-  read, never executed.
-- **host permission — christopherlaughlin.github.io**: Fetch a tiny public
-  configuration file (the current API operation identifiers) so the extension
-  keeps working when X changes its endpoints — no reinstall needed. Only a small
-  static JSON is read; no user data is ever sent.
+- **storage**: Persist the user's filter rules, protected post IDs, deleted-item history, and compact job checkpoints locally so large cleanups can resume after closing Chrome or restarting.
+- **alarms**: Schedule the optional Auto-Clean feature to check on an interval.
+- **notifications**: Show a desktop notification when a long cleanup job finishes.
+- **host permission — `https://x.com/*` and `https://twitter.com/*`**: Required to scan the user's own timeline and call X's delete/unrepost/unlike/DM/bookmark/mute/block endpoints inside the user's authenticated session. This is the core function.
+- **host permission — `https://abs.twimg.com/*`**: Read X's public JavaScript bundles (read-only, never executed) to resolve X's current GraphQL operation IDs when X rotates them.
 
 ## Data usage disclosures (check these in the dashboard)
 - Does your item collect user data? **No.**
@@ -68,23 +49,18 @@ own browser session.
 - Certify compliance with the Developer Program Policies: **Yes.**
 
 ## Privacy policy URL
-Host PRIVACY.md somewhere public and paste the URL here. Easiest options:
-- A GitHub repo → enable GitHub Pages, or link the raw PRIVACY.md.
-- A public GitHub Gist.
+`https://christopherlaughlin.github.io/xtraclean/privacy.html`
 
 ---
 
 ## Assets checklist
-- [x] Store icon 128×128 (icons/icon128.png)
-- [ ] At least 1 screenshot, 1280×800 or 640×400 (PNG/JPEG)
-- [ ] (Optional) Small promo tile 440×280
-- [ ] Privacy policy hosted at a public URL
+- [x] Extension zip built via `bash build.sh` (`dist/xtraclean-v3.1.0.zip`)
+- [x] Store icon 128×128 (`icons/icon128.png`)
+- [x] Screenshots 1280×800 (`docs/shots/screenshot-*.png`)
+- [x] Small promo tile 440×280 (`docs/shots/promo-tile-440x280.png`)
+- [x] Privacy policy hosted at `https://christopherlaughlin.github.io/xtraclean/privacy.html`
 
 ## ⚠️ Review notes / risks to expect
-- Tools that automate another website can draw extra review scrutiny. Keep the
-  single-purpose description tight and the permission justifications specific.
-- Automating X may conflict with **X's Terms of Service** (separate from Chrome's
-  policies). X could file a complaint that leads to takedown. This is a real risk
-  for any tool in this category, including the paid ones.
-- If a reviewer flags the broad host permission, the justifications above are your
-  answer: the host access IS the product.
+- Tools that automate another website can draw extra review scrutiny. Keep the single-purpose description tight and the permission justifications specific.
+- Automating X may conflict with **X's Terms of Service** (separate from Chrome's policies). X could file a complaint that leads to takedown. This is a real risk for any tool in this category, including paid ones.
+- Because XtraClean has **zero external host permissions** (only `x.com`, `twitter.com`, and `abs.twimg.com`) and zero remote config/code, privacy review is as clean as possible.

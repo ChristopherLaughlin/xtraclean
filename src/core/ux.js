@@ -65,7 +65,7 @@
       preset: 'wipeEverything',
       icon: '☢️',
       title: 'Wipe everything',
-      desc: 'Remove all posts, replies, reposts & likes',
+      desc: 'Removes all posts, replies & reposts (then guides you to Likes)',
       targetPage: 'replies',
       danger: true,
       full: true,
@@ -77,7 +77,7 @@
   }
 
   // Determine if the user's current page matches the goal's required X page.
-  function needsNavigationForGoal(goal, currentPage, poolSummary) {
+  function needsNavigationForGoal(goal, currentPage, poolSummary, poolSource = 'live') {
     if (!goal) return null;
     if (goal.id === 'unlikeAll') {
       if (poolSummary && poolSummary.like > 0) return null;
@@ -87,12 +87,16 @@
       if (poolSummary && poolSummary.reply > 0) return null;
       return currentPage === 'replies' ? null : 'replies';
     }
-    // For general post/history/triage goals, reuse existing tweets in pool if already loaded;
-    // otherwise go to /with_replies (or /posts for deleteAllPosts).
     const existingTweets = poolSummary ? (poolSummary.post + poolSummary.reply + poolSummary.repost + poolSummary.quote) : 0;
+    // Archive pools already contain posts + replies together.
+    if (existingTweets > 0 && poolSource === 'archive') return null;
+    // If a live goal needs /with_replies, don't silently reuse a /posts-only pool that has 0 replies.
+    if (goal.targetPage === 'replies') {
+      if (existingTweets > 0 && (currentPage === 'replies' || (poolSummary && poolSummary.reply > 0))) return null;
+      return currentPage === 'replies' ? null : 'replies';
+    }
     if (existingTweets > 0) return null;
     if (goal.targetPage === 'posts' && (currentPage === 'posts' || currentPage === 'replies')) return null;
-    if (goal.targetPage === 'replies' && currentPage === 'replies') return null;
     return goal.targetPage || 'replies';
   }
 
@@ -101,7 +105,7 @@
     const n = matchedSummary.total || 0;
     const kept = Math.max(0, (totalPoolCount || 0) - n);
     if (!totalPoolCount) {
-      return 'Nothing scanned yet. Pick a goal above or drop your X archive.';
+      return 'Nothing scanned yet. Pick a goal in Step 1 or drop your X archive.';
     }
     if (!n) {
       return `All ${totalPoolCount.toLocaleString()} item(s) are currently protected by your filters — nothing will be deleted.`;
@@ -125,11 +129,12 @@
     if (ac.posts) types.push('posts');
     if (ac.replies) types.push('replies');
     if (ac.reposts) types.push('reposts');
-    if (ac.likes) types.push('likes');
+    if (ac.likes) types.push('likes (when visiting /likes)');
     const what = types.length ? types.join(', ') : 'nothing (pick at least one type)';
     const age = ac.maxAgeDays === 1 ? '24 hours' : ac.maxAgeDays === 365 ? '1 year' : `${ac.maxAgeDays || 30} days`;
     const freq = ac.everyHours === 168 ? 'once a week' : `every ${ac.everyHours || 24} hours`;
-    const keep = ac.keepAboveLikes ? ` — keeping pinned posts & anything with ≥ ${ac.keepAboveLikes} likes` : ' — keeping your pinned post';
+    const hasKeep = ac.keepAboveLikes !== '' && ac.keepAboveLikes != null && !Number.isNaN(parseInt(ac.keepAboveLikes, 10));
+    const keep = hasKeep ? ` — keeping pinned posts & anything with ≥ ${parseInt(ac.keepAboveLikes, 10)} likes` : ' — keeping your pinned post';
     if (!ac.enabled) return `Paused · Would remove ${what} older than ${age} (${freq})${keep}.`;
     return `Active · Removes ${what} older than ${age} (${freq})${keep}.`;
   }

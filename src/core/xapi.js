@@ -1,10 +1,10 @@
 /* ============================================================================
- * XtraClean — X Web API Engine
+ * XtraClean — X Web API Engine (100% local, zero external servers)
  *
  * Handles authenticated session calls (GraphQL mutations + v1.1 DM/mutes/blocks),
- * live bundle query-ID discovery (legacy Webpack + modern x-web Relay), hosted
- * adapter validation, candidate rotation on 404/PersistedQueryNotFound, and
- * proactive x-rate-limit-remaining pacing.
+ * live bundle query-ID & public bearer discovery from X's own abs.twimg.com
+ * scripts (legacy Webpack + modern x-web Relay), candidate rotation on
+ * 404/PersistedQueryNotFound, and proactive x-rate-limit-remaining pacing.
  * ========================================================================== */
 ((root) => {
   'use strict';
@@ -27,36 +27,15 @@
   };
 
   const OPS = Object.keys(QUERY);
-  const ADAPTER_URL = 'https://christopherlaughlin.github.io/xtraclean/adapter.json';
   const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
-  const SAFE_BEARER = /^[A-Za-z0-9%]+$/;
+  const SAFE_BEARER = /^AAAA[A-Za-z0-9%_-]{60,240}$/;
   const isSafeId = (v) => typeof v === 'string' && SAFE_ID.test(v);
   const nowSec = () => Math.floor(Date.now() / 1000);
-
-  function validateAdapter(cfg) {
-    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null;
-    const queries = {};
-    if (cfg.queries != null) {
-      if (typeof cfg.queries !== 'object' || Array.isArray(cfg.queries)) return null;
-      for (const op of Object.keys(cfg.queries)) {
-        if (!isSafeId(op) || !isSafeId(cfg.queries[op])) return null;
-        if (Object.prototype.hasOwnProperty.call(QUERY, op)) queries[op] = cfg.queries[op];
-      }
-    }
-    let bearer = null;
-    if (cfg.bearer != null) {
-      if (typeof cfg.bearer !== 'string') return null;
-      const token = cfg.bearer.replace(/^Bearer /, '');
-      if (!SAFE_BEARER.test(token)) return null;
-      bearer = 'Bearer ' + token;
-    }
-    return { queries, bearer };
-  }
 
   function extractQueryId(txt, op) {
     const q = '["\'`]';
     const relayGap = '(?:[^{};]|\\{[^{}]*\\}){0,120}?';
-    let m =
+    const m =
       txt.match(new RegExp('queryId\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q + '[^}]{0,120}?operationName\\s*:\\s*' + q + op + q)) ||
       txt.match(new RegExp('operationName\\s*:\\s*' + q + op + q + '[^}]{0,220}?queryId\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q)) ||
       txt.match(new RegExp(q + op + q + '[^}]{0,220}?queryId\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q)) ||
@@ -66,9 +45,23 @@
     return m && isSafeId(m[1]) ? m[1] : null;
   }
 
+  function extractBearer(txt) {
+    const m = txt.match(/["'`](?:Bearer\s+)?(AAAAAAAAAAAAAAAAAAAA[A-Za-z0-9%_-]{50,200})["'`]/);
+    return m && SAFE_BEARER.test(m[1]) ? 'Bearer ' + m[1] : null;
+  }
+
+  function isTwimgJs(u) {
+    if (typeof u !== 'string') return false;
+    try {
+      const parsed = new URL(u);
+      return parsed.protocol === 'https:' && parsed.hostname === 'abs.twimg.com' && /\.js$/i.test(parsed.pathname);
+    } catch (e) {
+      return false;
+    }
+  }
+
   function collectBundleUrls(doc = root.document, perf = root.performance) {
     const urls = new Set();
-    const isTwimgJs = (u) => typeof u === 'string' && /^https:\/\/[^/]*twimg\.com\/.+\.js(\?|$)/.test(u);
     if (doc && doc.querySelectorAll) {
       doc.querySelectorAll('script[src]').forEach((s) => { if (isTwimgJs(s.src)) urls.add(s.src); });
       doc.querySelectorAll('link[rel="modulepreload"][href], link[rel="preload"][as="script"][href]').forEach((l) => {
@@ -93,7 +86,12 @@
   function getCookie(name, doc = root.document) {
     const cookieStr = (doc && doc.cookie) || '';
     const m = cookieStr.match(new RegExp('(?:^|; )' + name + '=([^;]+)'));
-    return m ? decodeURIComponent(m[1]) : null;
+    if (!m) return null;
+    try {
+      return decodeURIComponent(m[1]);
+    } catch (e) {
+      return m[1];
+    }
   }
 
   function selfUserId(doc = root.document) {
@@ -116,40 +114,45 @@
     return res.headers.get(name);
   }
 
-  function rateReset(res) {
-    const reset = parseInt(readHeader(res, 'x-rate-limit-reset') || '0', 10);
-    const retryAfter = parseInt(readHeader(res, 'retry-after') || '0', 10);
-    return reset > nowSec() ? reset : nowSec() + (retryAfter || 900);
+  function parseOptionalInt(raw) {
+    if (raw == null) return null;
+    const n = parseInt(String(raw).trim(), 10);
+    return Number.isFinite(n) ? n : null;
   }
 
-  function createClient({ fetchFn, storage, doc, loc, perf } = {}) {
+  function rateReset(res) {
+    const reset = parseOptionalInt(readHeader(res, 'x-rate-limit-reset')) || 0;
+    const retryAfter = parseOptionalInt(readHeader(res, 'retry-after')) || 0;
+    const now = nowSec();
+    const target = reset > now ? reset : now + (retryAfter > 0 ? retryAfter : 900);
+    return Math.min(target, now + 3600);
+  }
+
+  function createClient({ fetchFn, doc, loc, perf } = {}) {
     const doFetch = (...args) => (fetchFn || root.fetch)(...args);
     const getDoc = () => doc || root.document;
     const getHost = () => (loc || root.location).host;
-    const getStorage = () => storage || (root.chrome && root.chrome.storage && root.chrome.storage.local);
 
     let bearer = DEFAULT_BEARER;
-    let remoteQueries = null;
-    let adapterFetchedAt = 0;
+    let bearerSource = 'bundled';
     let resolvedQueries = null;
     const failedQueryIds = new Map();
-    const rateState = {}; // op -> { limit, remaining, reset, updatedAt }
+    const rateState = Object.create(null); // op -> { limit, remaining, reset, updatedAt }
 
     function recordRateHeaders(op, res) {
-      const remRaw = readHeader(res, 'x-rate-limit-remaining');
-      const limRaw = readHeader(res, 'x-rate-limit-limit');
-      const rstRaw = readHeader(res, 'x-rate-limit-reset');
-      if (remRaw == null && limRaw == null && rstRaw == null) return null;
+      const rem = parseOptionalInt(readHeader(res, 'x-rate-limit-remaining'));
+      const lim = parseOptionalInt(readHeader(res, 'x-rate-limit-limit'));
+      const rst = parseOptionalInt(readHeader(res, 'x-rate-limit-reset'));
+      if (rem == null && lim == null && rst == null) return null;
+      const prev = rateState[op] || {};
       const entry = {
-        limit: limRaw != null ? parseInt(limRaw, 10) : (rateState[op]?.limit ?? null),
-        remaining: remRaw != null ? parseInt(remRaw, 10) : null,
-        reset: rstRaw != null ? parseInt(rstRaw, 10) : null,
+        limit: lim != null ? lim : (prev.limit ?? null),
+        remaining: rem != null ? rem : (prev.remaining ?? null),
+        reset: rst != null ? rst : (prev.reset ?? null),
         updatedAt: nowSec(),
       };
-      if (!Number.isNaN(entry.remaining) || !Number.isNaN(entry.reset)) {
-        rateState[op] = entry;
-      }
-      return rateState[op] || null;
+      rateState[op] = entry;
+      return entry;
     }
 
     // Proactive pacing: when X's x-rate-limit-remaining drops low, smoothly
@@ -158,7 +161,7 @@
       const st = rateState[op];
       if (!st || st.remaining == null || st.reset == null) return 0;
       if (st.reset <= nowSec()) return 0;
-      if (st.remaining <= 1) return st.reset + 2;
+      if (st.remaining <= 1) return Math.min(st.reset + 2, nowSec() + 3600);
       return 0;
     }
 
@@ -167,7 +170,6 @@
       if (!st || st.remaining == null || st.reset == null) return baseDelayMs;
       const secsLeft = st.reset - nowSec();
       if (secsLeft <= 0) return baseDelayMs;
-      // When quota gets tight (<= 10 remaining), stretch delay gently so we stay under the cap.
       if (st.remaining > 1 && st.remaining <= 10) {
         const spreadMs = Math.min(15000, Math.round((secsLeft * 1000) / Math.max(st.remaining - 1, 1)));
         return Math.max(baseDelayMs, spreadMs);
@@ -175,70 +177,49 @@
       return baseDelayMs;
     }
 
-    async function ensureAdapter(force = false) {
-      if (remoteQueries && !force) return;
-      let cfg = null;
-      const st = getStorage();
-      if (!force && st) {
-        try {
-          const d = await st.get('xtraclean_adapter');
-          const c = d && d.xtraclean_adapter;
-          if (c && Date.now() - c.at < 6 * 3600 * 1000) {
-            cfg = c.cfg;
-            adapterFetchedAt = c.at;
-          }
-        } catch (e) {}
-      }
-      if (!cfg) {
-        try {
-          const ctrl = new AbortController();
-          const t = setTimeout(() => ctrl.abort(), 4000);
-          const r = await doFetch(ADAPTER_URL, { credentials: 'omit', cache: force ? 'no-store' : 'default', signal: ctrl.signal });
-          clearTimeout(t);
-          if (r.ok) {
-            cfg = await r.json();
-            if (validateAdapter(cfg)) {
-              adapterFetchedAt = Date.now();
-              if (st) {
-                const p = st.set({ xtraclean_adapter: { at: adapterFetchedAt, cfg } });
-                if (p && p.catch) p.catch(() => {});
-              }
-            }
-          }
-        } catch (e) {}
-      }
-      const safe = validateAdapter(cfg);
-      remoteQueries = safe ? safe.queries : {};
-      if (safe && safe.bearer) bearer = safe.bearer;
-    }
-
     async function discoverQueryIds(force = false) {
       if (resolvedQueries && !force) return resolvedQueries;
       const found = {};
+      let foundBearer = null;
       try {
         const srcs = collectBundleUrls(getDoc(), perf || root.performance);
         let tried = 0;
         const deadline = Date.now() + 12000;
         for (const url of srcs) {
-          if (OPS.every((op) => found[op])) break;
+          if (OPS.every((op) => found[op]) && foundBearer) break;
           if (tried++ >= 40 || Date.now() > deadline) break;
           let txt;
+          const ctrl = new AbortController();
+          const t = setTimeout(() => ctrl.abort(), 4000);
           try {
-            const ctrl = new AbortController();
-            const t = setTimeout(() => ctrl.abort(), 4000);
-            const resp = await doFetch(url, { credentials: 'omit', signal: ctrl.signal });
-            clearTimeout(t);
+            const resp = await doFetch(url, {
+              credentials: 'omit',
+              referrerPolicy: 'no-referrer',
+              signal: ctrl.signal,
+            });
             if (!resp.ok) continue;
             txt = await resp.text();
-          } catch (e) { continue; }
+          } catch (e) {
+            continue;
+          } finally {
+            clearTimeout(t);
+          }
           for (const op of OPS) {
             if (!found[op]) {
               const id = extractQueryId(txt, op);
               if (id) found[op] = id;
             }
           }
+          if (!foundBearer) {
+            const b = extractBearer(txt);
+            if (b) foundBearer = b;
+          }
         }
       } catch (e) {}
+      if (foundBearer) {
+        bearer = foundBearer;
+        bearerSource = 'live';
+      }
       resolvedQueries = {
         DeleteTweet: found.DeleteTweet || QUERY.DeleteTweet,
         UnfavoriteTweet: found.UnfavoriteTweet || QUERY.UnfavoriteTweet,
@@ -254,7 +235,6 @@
       const push = (id) => { if (isSafeId(id) && !out.includes(id)) out.push(id); };
       const disc = resolvedQueries && resolvedQueries._discovered;
       if (disc && disc[op]) push(disc[op]);
-      if (remoteQueries && remoteQueries[op]) push(remoteQueries[op]);
       for (const id of (FALLBACK_QUERIES[op] || [QUERY[op]])) push(id);
       return out;
     }
@@ -270,8 +250,7 @@
       const qid = activeQuery(op);
       const disc = resolvedQueries && resolvedQueries._discovered;
       if (disc && disc[op] === qid) return 'live';
-      if (remoteQueries && remoteQueries[op] === qid) return 'hosted';
-      return 'fallback';
+      return 'bundled';
     }
 
     function markQueryFailed(op, qid) {
@@ -303,7 +282,8 @@
       const ct0 = getCookie('ct0', getDoc());
       if (!ct0) throw new Error('NO_AUTH');
       const qid = explicitQid || activeQuery(op);
-      const res = await doFetch(`https://${getHost()}/i/api/graphql/${qid}/${op}`, {
+      if (!isSafeId(qid) || !isSafeId(op)) throw new Error('INVALID_ENDPOINT');
+      const res = await doFetch(`https://${getHost()}/i/api/graphql/${encodeURIComponent(qid)}/${encodeURIComponent(op)}`, {
         method: 'POST',
         credentials: 'include',
         headers: authHeaders(ct0),
@@ -324,7 +304,7 @@
       const errs = body && body.errors;
       if (Array.isArray(errs) && errs.length) {
         const msg = errs.map((e) => e.message || ('code ' + e.code)).join('; ');
-        if (errs.some((e) => e.code === 88) || /rate limit/i.test(msg)) return { state: 'rate', retry: nowSec() + 900 };
+        if (errs.some((e) => e.code === 88) || /rate limit/i.test(msg)) return { state: 'rate', retry: rateReset(res) };
         if (/persistedquerynotfound|operation not found/i.test(msg)) return { state: 'stale', msg };
         if (errs.some((e) => e.code === 32 || e.code === 89 || e.code === 215) || /authenticate|token|bad guest|transaction/i.test(msg))
           return { state: 'auth', msg };
@@ -394,14 +374,13 @@
         hasTwid: !!selfUserId(getDoc()),
         host: getHost(),
         bundleCount: collectBundleUrls(getDoc(), perf || root.performance).length,
-        adapterCachedAt: adapterFetchedAt ? new Date(adapterFetchedAt).toISOString() : null,
+        bearerSource,
         endpoints,
         rateLimits: { ...rateState },
       };
     }
 
     return {
-      ensureAdapter,
       discoverQueryIds,
       queryCandidates,
       activeQuery,
@@ -418,7 +397,6 @@
       suggestedPacingMs,
       getDiagnostics,
       get resolvedQueries() { return resolvedQueries; },
-      get remoteQueries() { return remoteQueries; },
       get failedQueryIds() { return failedQueryIds; },
     };
   }
@@ -428,12 +406,12 @@
     QUERY,
     FALLBACK_QUERIES,
     OPS,
-    ADAPTER_URL,
     SAFE_ID,
     SAFE_BEARER,
     isSafeId,
-    validateAdapter,
+    isTwimgJs,
     extractQueryId,
+    extractBearer,
     collectBundleUrls,
     getCookie,
     selfUserId,
