@@ -1,16 +1,13 @@
 {
   "manifest_version": 3,
   "name": "XtraClean — Bulk Delete X / Twitter Activity",
-  "version": "3.0.0",
-  "description": "The easiest private way to bulk-delete X/Twitter posts, replies, reposts, likes & DMs. Guided 3-step flow, dry-run preview, privacy scanner & offline backup. 100% local & free.",
+  "version": "3.1.0",
+  "description": "Bulk-delete X/Twitter posts, replies, reposts, likes & DMs in 3 guided steps. Dry-run preview, privacy scan & local backup.",
   "permissions": ["storage", "alarms", "notifications"],
   "host_permissions": [
     "https://x.com/*",
     "https://twitter.com/*",
-    "https://*.x.com/*",
-    "https://*.twitter.com/*",
-    "https://abs.twimg.com/*",
-    "https://christopherlaughlin.github.io/*"
+    "https://abs.twimg.com/*"
   ],
   "background": {
     "service_worker": "src/background.js"
@@ -48,12 +45,6 @@
       ],
       "run_at": "document_idle",
       "all_frames": false
-    }
-  ],
-  "web_accessible_resources": [
-    {
-      "resources": ["icons/icon128.png"],
-      "matches": ["https://x.com/*", "https://twitter.com/*"]
     }
   ]
 }

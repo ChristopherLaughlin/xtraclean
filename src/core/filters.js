@@ -4,10 +4,17 @@
 ((root) => {
   'use strict';
 
+  const MAX_REGEX_LEN = 200;
   const itemKey = (it) => `${it.kind || 'tweet'}:${it.id}`;
 
+  // Local calendar date (YYYY-MM-DD) so dateTo matches buildMatcher()'s local
+  // midnight/end-of-day bounds consistently across all timezones.
   function cutoffDate(daysAgo) {
-    return new Date(Date.now() - daysAgo * 86400 * 1000).toISOString().slice(0, 10);
+    const d = new Date(Date.now() - daysAgo * 86400 * 1000);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
   }
 
   function parseProtectedIds(str) {
@@ -27,18 +34,38 @@
     return [...set].join(', ');
   }
 
-  function safeRegex(src, onWarn) {
-    try {
-      return new RegExp(src, 'i');
-    } catch (e) {
-      onWarn?.('Invalid regex — ignoring.');
-      return { test: () => true };
+  function validateRegex(src) {
+    const s = String(src || '');
+    if (s.length > MAX_REGEX_LEN) {
+      return { ok: false, error: `Regex is too long (max ${MAX_REGEX_LEN} characters).` };
     }
+    // Reject obvious nested quantifiers like (a+)+ or (.*)* to mitigate ReDoS.
+    if (/\([^)]*[+*?][^)]*\)\s*[+*?{]/.test(s)) {
+      return { ok: false, error: 'Regex contains nested quantifiers that could freeze the browser.' };
+    }
+    try {
+      const re = new RegExp(s, 'i');
+      return { ok: true, regex: re };
+    } catch (e) {
+      return { ok: false, error: 'Invalid regular expression: ' + e.message };
+    }
+  }
+
+  // Fails CLOSED on invalid/unsafe regex so a typo never matches the entire timeline.
+  function safeRegex(src, onWarn) {
+    const v = validateRegex(src);
+    if (!v.ok) {
+      onWarn?.(v.error);
+      return { test: () => false, invalid: true, error: v.error };
+    }
+    return v.regex;
   }
 
   function buildMatcher(cfg, onWarn) {
     const from = cfg.dateFrom ? new Date(cfg.dateFrom + 'T00:00:00') : null;
-    const to = cfg.dateTo ? new Date(cfg.dateTo + 'T23:59:59') : null;
+    const to = cfg.dateTo ? new Date(cfg.dateTo + 'T23:59:59.999') : null;
+    const validFrom = from && !Number.isNaN(from.getTime()) ? from : null;
+    const validTo = to && !Number.isNaN(to.getTime()) ? to : null;
     const parsedKeep =
       cfg.keepAboveLikes !== '' && cfg.keepAboveLikes != null
         ? parseInt(cfg.keepAboveLikes, 10)
@@ -73,12 +100,12 @@
       // type gates (only for tweets)
       if (it.kind === 'tweet' && cfg.types && !cfg.types[it.type]) return false;
       // date: when a date filter is active, never delete undated items (e.g. archive likes)
-      if (from || to) {
+      if (validFrom || validTo) {
         if (!it.time) return false;
         const d = new Date(it.time);
         if (Number.isNaN(d.getTime())) return false;
-        if (from && d < from) return false;
-        if (to && d > to) return false;
+        if (validFrom && d < validFrom) return false;
+        if (validTo && d > validTo) return false;
       }
       // protect popular
       if (keepAbove != null && (it.likes || 0) >= keepAbove) return false;
@@ -97,81 +124,79 @@
     const counts = { total: items.length, post: 0, reply: 0, repost: 0, quote: 0, like: 0 };
     for (const it of items) {
       if (it.kind === 'like') counts.like++;
-      else if (counts[it.type] != null) counts[it.type]++;
+      else if (Object.prototype.hasOwnProperty.call(counts, it.type)) counts[it.type]++;
       else counts.post++;
     }
     return counts;
+  }
+
+  function resetCommonFilters(s) {
+    s.dateFrom = '';
+    s.dateTo = '';
+    s.keyword = '';
+    s.excludeKeyword = '';
+    s.useRegex = false;
+    s.mediaFilter = 'all';
+    s.keepAboveLikes = '';
   }
 
   const PRESETS = {
     deleteAllPosts: {
       label: 'Delete all my posts',
       apply: (s) => {
+        resetCommonFilters(s);
         s.types = { post: true, reply: false, repost: true, quote: true };
         s.deleteLikes = false;
         s.deleteTweets = true;
-        s.dateFrom = '';
-        s.dateTo = '';
-        s.keyword = '';
-        s.keepAboveLikes = '';
       },
     },
     deleteAllReplies: {
       label: 'Delete all my replies',
       apply: (s) => {
+        resetCommonFilters(s);
         s.types = { post: false, reply: true, repost: false, quote: false };
         s.deleteLikes = false;
         s.deleteTweets = true;
-        s.dateFrom = '';
-        s.dateTo = '';
-        s.keyword = '';
       },
     },
     unlikeAll: {
       label: 'Unlike everything',
       needsLikes: true,
       apply: (s) => {
+        resetCommonFilters(s);
         s.types = { post: false, reply: false, repost: false, quote: false };
         s.deleteLikes = true;
         s.deleteTweets = false;
-        s.dateFrom = '';
-        s.dateTo = '';
-        s.keyword = '';
       },
     },
     older1y: {
       label: 'Older than 1 year',
       apply: (s) => {
+        resetCommonFilters(s);
         s.types = { post: true, reply: true, repost: true, quote: true };
         s.deleteTweets = true;
         s.deleteLikes = false;
-        s.dateFrom = '';
         s.dateTo = cutoffDate(365);
-        s.keyword = '';
       },
     },
     older30: {
       label: 'Older than 30 days',
       apply: (s) => {
+        resetCommonFilters(s);
         s.types = { post: true, reply: true, repost: true, quote: true };
         s.deleteTweets = true;
         s.deleteLikes = false;
-        s.dateFrom = '';
         s.dateTo = cutoffDate(30);
-        s.keyword = '';
       },
     },
     wipeEverything: {
       label: 'Wipe EVERYTHING',
       danger: true,
       apply: (s) => {
+        resetCommonFilters(s);
         s.types = { post: true, reply: true, repost: true, quote: true };
         s.deleteTweets = true;
         s.deleteLikes = true;
-        s.dateFrom = '';
-        s.dateTo = '';
-        s.keyword = '';
-        s.keepAboveLikes = '';
       },
     },
   };
@@ -193,10 +218,12 @@
   }
 
   const api = {
+    MAX_REGEX_LEN,
     itemKey,
     cutoffDate,
     parseProtectedIds,
     addProtectedId,
+    validateRegex,
     safeRegex,
     buildMatcher,
     summarizeItems,

@@ -13,7 +13,7 @@ on:
     types: [opened, reopened, synchronize, ready_for_review, labeled, unlabeled]
   workflow_run:
     workflows:
-      - "Claude (handoffs)"
+      - "CI"
     types: [completed]
 
 concurrency:
@@ -136,7 +136,8 @@ jobs:
             done
             if [ "$has_ci" = 1 ]; then
               if api "repos/$REPO/commits/$sha/statuses" --jq '.[].context' | grep -qx "auto-merge/ci-kick"; then
-                say "repo has PR workflows but none ran after a kick (path filters?): treating as no required checks"
+                say "repo has PR workflows and kick already ran, but still 0 CI runs: refusing to merge (fail-closed)"
+                exit 0
               else
                 say "no CI run yet: kicking CI by reopening"
                 if [ -z "$DRY" ]; then
@@ -154,10 +155,10 @@ jobs:
               exit 0
             fi
             [ "$pending" = 0 ] || { say "$pending workflow run(s) still running: wait"; exit 0; }
-            failed=$(jq -r '[.[]|select(.conclusion=="failure" or .conclusion=="timed_out" or .conclusion=="startup_failure")|.name]|join(", ")' <<<"$runs")
-            if [ -n "$failed" ]; then
-              say "failing: $failed"
-              note fail "@claude CI failed on this PR ($failed). Please read the failing job logs, fix the cause, push, and make sure CI is green. The operator bot merges it automatically once CI is green. Do not ask the owner to merge or review."
+            not_green=$(jq -r '[.[]|select(.conclusion!="success")|"\(.name) (\(.conclusion // "unknown"))"]|join(", ")' <<<"$runs")
+            if [ -n "$not_green" ]; then
+              say "not green: $not_green"
+              note fail "@claude CI is not green on this PR ($not_green). Please check the job logs, fix the cause, push, and make sure CI succeeds. The operator bot merges it automatically once CI is green. Do not ask the owner to merge or review."
               exit 0
             fi
           fi

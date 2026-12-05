@@ -1,42 +1,34 @@
 # XtraClean — Chrome Web Store submission checklist
 
 Everything that can be prepared ahead of time is done and lives in this repo.
-The remaining steps require your Google account / payment, so only you can do them.
+The remaining steps require your Google account / Developer Dashboard access, so only you can perform them.
 
-## Assets (ready, in `dist/`)
-- **Extension package:** `dist/xtraclean-v1.1.3.zip` ← upload this
-- **Store icon (128×128):** `dist/store-assets/icon128.png`
+## Assets (ready)
+- **Extension package:** Run `bash build.sh` → generates `dist/xtraclean-v3.1.0.zip` (with automatic CWS manifest preflight checks) ← upload this
+- **Store icon (128×128):** `icons/icon128.png`
 - **Screenshots (1280×800):**
-  - `dist/store-assets/screenshot-clean.png`
-  - `dist/store-assets/screenshot-auto.png`
-  - `dist/store-assets/screenshot-dm.png`
-- **Small promo tile (440×280):** `dist/store-assets/promo-tile-440x280.png`
-- **Privacy policy page:** `docs/privacy.html` (host it — see below)
+  - `docs/shots/screenshot-clean.png` (Guided 3-Step Clean flow)
+  - `docs/shots/screenshot-triage.png` (Privacy & PII Scanner)
+  - `docs/shots/screenshot-auto.png` (Auto-Clean schedule)
+  - `docs/shots/screenshot-dm.png` (Direct Messages cleaner)
+  - `docs/shots/screenshot-more.png` (Bookmarks, Mutes, Blocks & Health Check)
+- **Small promo tile (440×280):** `docs/shots/promo-tile-440x280.png`
+- **Privacy policy page:** `docs/privacy.html` → live at `https://christopherlaughlin.github.io/xtraclean/privacy.html`
 - **Listing copy & permission justifications:** `STORE_LISTING.md`
 
 ## Steps only you can do
-1. **Host the privacy policy.** Push this repo to GitHub → Settings → Pages →
-   deploy from `/docs`. Your URL becomes
-   `https://<user>.github.io/<repo>/privacy.html`. (Or paste `docs/privacy.html`
-   into a public Gist / any web host.)
-2. **Register** at https://chrome.google.com/webstore/devconsole — pay the one-time
-   **$5** fee and complete identity verification.
-3. **Add new item** → upload `dist/xtraclean-v1.1.3.zip`.
-4. **Fill the listing** using `STORE_LISTING.md` (name, summary, description,
-   category). Upload the 3 screenshots + promo tile + icon.
-5. **Privacy tab** → paste your hosted privacy URL, set the single-purpose text,
-   add each permission justification, and complete the data-use disclosures
-   (answer: does NOT collect user data). Certify policy compliance.
-6. **Submit for review.** Expect a few days; tools that automate another site can
-   take longer or get follow-up questions — the justifications cover the common ones.
+1. **Verify Privacy Policy URL** is live at `https://christopherlaughlin.github.io/xtraclean/privacy.html` (GitHub Pages deploys from `/docs`).
+2. **Register / sign in** at https://chrome.google.com/webstore/devconsole (one-time $5 developer fee if new).
+3. **Add new item** → upload `dist/xtraclean-v3.1.0.zip`.
+4. **Fill the listing** using `STORE_LISTING.md` (name, 123-char summary, description, category). Upload the 5 screenshots + promo tile + 128×128 icon.
+5. **Privacy tab** → paste `https://christopherlaughlin.github.io/xtraclean/privacy.html`, set the single-purpose text, add each permission justification (`storage`, `alarms`, `notifications`, `x.com`, `twitter.com`, `abs.twimg.com`), and complete the data-use disclosures (answer: does NOT collect user data). Certify policy compliance.
+6. **Submit for review.** Expect a few days; the justifications in `STORE_LISTING.md` cover the standard reviewer questions.
 
 ## To rebuild the package after any code change
-```
-./build.sh          # regenerates dist/xtraclean-v<version>.zip
+```bash
+node test/xtraclean.test.js   # run full unit & integration test suite
+bash build.sh                 # runs manifest preflight & builds dist/xtraclean-v<version>.zip
 ```
 
 ## Reminder
-Automating X may conflict with X's own Terms of Service (independent of Chrome's
-policies). Listing publicly invites a possible complaint/takedown — true for every
-tool in this category. Distributing the zip via GitHub for "load unpacked" avoids
-store review entirely if you prefer to stay low-profile.
+Automating X may conflict with X's own Terms of Service (independent of Chrome's policies). Distributing the release zip via GitHub Releases for "Load unpacked" is always available alongside or instead of the Chrome Web Store.

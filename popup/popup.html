@@ -8,52 +8,53 @@
     :root { color-scheme: dark; }
     * { box-sizing: border-box; margin: 0; }
     body { width: 336px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0d1117; color: #e6edf3; padding: 16px; }
+    button:focus-visible { outline: 2px solid #2dd4bf; outline-offset: 2px; }
     .top { display: flex; align-items: center; gap: 10px; margin-bottom: 11px; }
     .logo { width: 36px; height: 36px; border-radius: 10px; background: linear-gradient(135deg,#2dd4bf,#8b5cf6); display:grid; place-items:center; flex:none;}
     .logo svg { width: 22px; height: 22px; }
     h1 { font-size: 16px; display:flex; align-items:center; gap:6px; }
     .ver { font-size: 10px; color: #7ee3c7; background: rgba(45,212,191,.12); border:1px solid rgba(45,212,191,.28); padding: 1px 6px; border-radius: 10px; font-weight: 700; }
-    .tag { font-size: 11px; color: #8b95a5; margin-top: 1px; }
+    .tag { font-size: 11px; color: #9aa6b6; margin-top: 1px; }
     .priv { font-size: 11px; color: #7ee3c7; background: rgba(45,212,191,.08); border:1px solid rgba(45,212,191,.2); padding:8px 10px; border-radius:9px; margin-bottom:10px; line-height:1.45; }
     .job { font-size:11.5px; color:#f0c674; background:rgba(240,198,116,.08); border:1px solid rgba(240,198,116,.3); padding:8px 10px; border-radius:9px; margin-bottom:10px; display:none; }
     .job.show { display:block; }
     .cta { display:block; width:100%; text-align:center; border:none; cursor:pointer; background: linear-gradient(135deg,#2dd4bf,#14b8a6); color:#04201b; font-weight:700; padding:11px; border-radius:10px; font-size:14px;}
     .cta:hover{ filter:brightness(1.08); }
-    .qlbl { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: #8b95a5; font-weight: 700; margin: 12px 0 6px; }
+    .qlbl { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: #9aa6b6; font-weight: 700; margin: 12px 0 6px; }
     .quick { display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; }
     .qbtn { background:#161c28; border:1px solid #2a3240; color:#cdd6e0; padding:8px 6px; border-radius:9px; font-size:11px; font-weight:600; cursor:pointer; text-align:center; line-height:1.3; }
     .qbtn:hover { border-color:#2dd4bf; color:#fff; }
     .qbtn span { display:block; font-size:14px; margin-bottom:2px; }
     .stats { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:11px; }
     .stat { background:#0a0e15; border:1px solid #232a36; border-radius:9px; padding:7px 10px; }
-    .stat small { display:block; font-size:9.5px; color:#8b95a5; text-transform:uppercase; letter-spacing:.4px; }
+    .stat small { display:block; font-size:9.5px; color:#9aa6b6; text-transform:uppercase; letter-spacing:.4px; }
     .stat b { display:block; font-size:12.5px; color:#e6edf3; margin-top:2px; }
     .dot { display:inline-block; width:7px; height:7px; border-radius:50%; background:#3a4658; margin-right:5px; vertical-align:middle; }
     .dot.on { background:#2dd4bf; box-shadow:0 0 6px #2dd4bf; }
-    .how { font-size:10.5px; color:#8b95a5; text-align:center; margin-top:10px; line-height:1.45;}
+    .how { font-size:10.5px; color:#9aa6b6; text-align:center; margin-top:10px; line-height:1.45;}
     kbd { background:#1b2230; border:1px solid #2a3240; border-radius:4px; padding:0 4px; font-size:10px; color:#e6edf3; font-family:ui-monospace,Menlo,monospace; }
   </style>
 </head>
 <body>
   <div class="top">
-    <div class="logo"><svg viewBox="0 0 24 24" fill="none"><path d="M5 12l4 4L19 6" stroke="#04201b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+    <div class="logo"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12l4 4L19 6" stroke="#04201b" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
     <div>
-      <h1>XtraClean <span class="ver" id="ver">v3.0</span></h1>
+      <h1>XtraClean <span class="ver" id="ver">v3.1</span></h1>
       <div class="tag">Guided 3-step X cleaner · 100% private</div>
     </div>
   </div>
 
   <div class="priv">🔒 Runs only in your browser — always lets you <b>preview &amp; back up</b> before anything is deleted.</div>
 
-  <div class="job" id="jobBanner"></div>
+  <div class="job" id="jobBanner" role="status"></div>
 
-  <button class="cta" id="open">Open XtraClean</button>
+  <button type="button" class="cta" id="open">Open XtraClean</button>
 
   <div class="qlbl">One-click start (preview first)</div>
   <div class="quick" id="quickRow">
-    <button class="qbtn" data-goal="older30"><span>🧹</span>30d+ old</button>
-    <button class="qbtn" data-goal="triage"><span>🔐</span>Find leaks</button>
-    <button class="qbtn" data-goal="unlikeAll"><span>💔</span>Unlike all</button>
+    <button type="button" class="qbtn" data-goal="older30"><span aria-hidden="true">🧹</span>30d+ old</button>
+    <button type="button" class="qbtn" data-goal="triage"><span aria-hidden="true">🔐</span>Find leaks</button>
+    <button type="button" class="qbtn" data-goal="unlikeAll"><span aria-hidden="true">💔</span>Unlike all</button>
   </div>
 
   <div class="stats">
