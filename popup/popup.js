@@ -32,7 +32,16 @@ chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
   chrome.tabs.query({ url: ['https://x.com/*', 'https://twitter.com/*'] }, (xs) => {
     if (xs && xs.length) {
       btn.textContent = 'Open XtraClean on X';
-      btn.onclick = () => { chrome.tabs.update(xs[0].id, { active: true }); openOnTab(xs[0]); };
+      btn.onclick = () => {
+        const target = xs[0];
+        if (target.windowId != null) {
+          chrome.windows.update(target.windowId, { focused: true }, () => {
+            chrome.tabs.update(target.id, { active: true }, () => openOnTab(target));
+          });
+        } else {
+          chrome.tabs.update(target.id, { active: true }, () => openOnTab(target));
+        }
+      };
     } else {
       btn.textContent = 'Open X to get started';
       how.innerHTML = 'You need to be on <b>x.com</b>. This opens it for you, then the panel appears automatically.';

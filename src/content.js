@@ -10,7 +10,7 @@
   'use strict';
   if (window.__xtracleanLoaded) return;
   window.__xtracleanLoaded = true;
-  const VERSION = '1.7.3';
+  const VERSION = '1.7.4';
   console.log('%c[XtraClean] v' + VERSION + ' content script loaded on ' + location.host, 'color:#2dd4bf');
 
   // --- X web app constants ---------------------------------------------------
@@ -18,85 +18,172 @@
   let BEARER =
     'Bearer AAAAAAAAAAAAAAAAAAAAANRILgAAAAAAnNwIzUejRCOuH5E6I8xnZz4puTs%3D1Zv7ttfk8LF81IUq16cHjhLTvJu4FA33AGWWjCpTnA';
   // Fallback query IDs. X rotates these, so at runtime we DISCOVER the current
-  // ones from X's own JS bundle (see discoverQueryIds) and only fall back to
-  // these if discovery fails.
+  // ones from X's own JS bundles (see discoverQueryIds), check our hosted
+  // adapter, and fall back through known IDs if an endpoint returns 404.
   const QUERY = {
     DeleteTweet: 'VaenaVgh5q5ih7kvyVjgtg',
     UnfavoriteTweet: 'ZYKSe-w7KEslx3JhSIk5LA',
     DeleteRetweet: 'iQtK4dl5hBmXewYZuEOKVw',
     BookmarksAllDelete: 'Wlmlj2-xzyS1GN3a6cj-mQ',
   };
+  const FALLBACK_QUERIES = {
+    DeleteTweet: ['VaenaVgh5q5ih7kvyVjgtg', 'nxpZCY2K-I6QoFHAHeojFQ'],
+    UnfavoriteTweet: ['ZYKSe-w7KEslx3JhSIk5LA'],
+    DeleteRetweet: ['iQtK4dl5hBmXewYZuEOKVw', 'ZyZigVsNiFO6v1dEks1eWg'],
+    BookmarksAllDelete: ['Wlmlj2-xzyS1GN3a6cj-mQ', 'skiACZKC1GDYli-M8RzEPQ'],
+  };
+  const OPS = Object.keys(QUERY);
 
   // Self-healing adapter: a tiny config hosted on our GitHub Pages. If X rotates
   // endpoints or the bearer, we push a fix there and every user is healed within
-  // hours — no reinstall, no store review. Precedence: remote > live bundle > fallback.
+  // hours — no reinstall, no store review. Precedence: live bundle > hosted > fallback.
   const ADAPTER_URL = 'https://christopherlaughlin.github.io/xtraclean/adapter.json';
   let remoteQueries = null; // {DeleteTweet,...} from the hosted config, if any
-  async function ensureAdapter() {
-    if (remoteQueries) return;
+  // Remote/discovered values end up in the path and headers of credentialed
+  // requests to X, so they are strictly validated before use.
+  const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/; // query ids and operation names
+  const SAFE_BEARER = /^[A-Za-z0-9%]+$/;
+  const isSafeId = (v) => typeof v === 'string' && SAFE_ID.test(v);
+  // Returns { queries, bearer } if the hosted config is entirely well-formed,
+  // otherwise null (the whole adapter is ignored and built-in defaults apply).
+  function validateAdapter(cfg) {
+    if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return null;
+    const queries = {};
+    if (cfg.queries != null) {
+      if (typeof cfg.queries !== 'object' || Array.isArray(cfg.queries)) return null;
+      for (const op of Object.keys(cfg.queries)) {
+        if (!isSafeId(op) || !isSafeId(cfg.queries[op])) return null;
+        if (Object.prototype.hasOwnProperty.call(QUERY, op)) queries[op] = cfg.queries[op];
+      }
+    }
+    let bearer = null;
+    if (cfg.bearer != null) {
+      if (typeof cfg.bearer !== 'string') return null;
+      const token = cfg.bearer.replace(/^Bearer /, '');
+      if (!SAFE_BEARER.test(token)) return null;
+      bearer = 'Bearer ' + token;
+    }
+    return { queries, bearer };
+  }
+  async function ensureAdapter(force = false) {
+    if (remoteQueries && !force) return;
     let cfg = null;
-    try {
-      const d = await chrome.storage.local.get('xtraclean_adapter');
-      const c = d.xtraclean_adapter;
-      if (c && Date.now() - c.at < 6 * 3600 * 1000) cfg = c.cfg; // 6h cache
-    } catch (e) {}
+    if (!force) {
+      try {
+        const d = await chrome.storage.local.get('xtraclean_adapter');
+        const c = d.xtraclean_adapter;
+        if (c && Date.now() - c.at < 6 * 3600 * 1000) cfg = c.cfg; // 6h cache
+      } catch (e) {}
+    }
     if (!cfg) {
       try {
         const ctrl = new AbortController();
         const t = setTimeout(() => ctrl.abort(), 4000);
-        const r = await fetch(ADAPTER_URL, { credentials: 'omit', signal: ctrl.signal });
+        const r = await fetch(ADAPTER_URL, { credentials: 'omit', cache: force ? 'no-store' : 'default', signal: ctrl.signal });
         clearTimeout(t);
-        if (r.ok) { cfg = await r.json(); try { chrome.storage.local.set({ xtraclean_adapter: { at: Date.now(), cfg } }); } catch (e) {} }
+        if (r.ok) {
+          cfg = await r.json();
+          // Only cache a config that passes validation.
+          if (validateAdapter(cfg)) {
+            chrome.storage.local.set({ xtraclean_adapter: { at: Date.now(), cfg } }).catch(() => {});
+          }
+        }
       } catch (e) {}
     }
-    remoteQueries = (cfg && cfg.queries) || {};
-    if (cfg && cfg.bearer) BEARER = /^Bearer /.test(cfg.bearer) ? cfg.bearer : 'Bearer ' + cfg.bearer;
+    // Validate on every load (the cached copy too). Anything malformed means
+    // the whole adapter is ignored: built-in query ids and bearer stay in use.
+    const safe = validateAdapter(cfg);
+    remoteQueries = safe ? safe.queries : {};
+    if (safe && safe.bearer) BEARER = safe.bearer;
   }
   let resolvedQueries = null; // populated by discoverQueryIds()
-  // precedence: live bundle (reads X's CURRENT code) > hosted adapter (our
-  // maintained safety net) > frozen fallback. discoverQueryIds records what it
-  // actually found live in resolvedQueries._discovered.
-  function activeQuery(op) {
+  const failedQueryIds = new Map(); // op -> Set<qid> rejected with 404/PersistedQueryNotFound
+
+  // Ordered, deduplicated list of valid candidate query IDs for an operation.
+  // Precedence: live bundle (X's current code) > hosted adapter > built-in fallbacks.
+  function queryCandidates(op) {
+    const out = [];
+    const push = (id) => { if (isSafeId(id) && !out.includes(id)) out.push(id); };
     const disc = resolvedQueries && resolvedQueries._discovered;
-    if (disc && disc[op]) return disc[op];
-    if (remoteQueries && remoteQueries[op]) return remoteQueries[op];
-    return QUERY[op];
+    if (disc && disc[op]) push(disc[op]);
+    if (remoteQueries && remoteQueries[op]) push(remoteQueries[op]);
+    for (const id of (FALLBACK_QUERIES[op] || [QUERY[op]])) push(id);
+    return out;
+  }
+
+  function activeQuery(op) {
+    const bad = failedQueryIds.get(op);
+    const cands = queryCandidates(op);
+    const pick = bad ? cands.find((id) => !bad.has(id)) : cands[0];
+    return pick || cands[0] || QUERY[op];
+  }
+
+  function markQueryFailed(op, qid) {
+    if (!qid) return false;
+    let set = failedQueryIds.get(op);
+    if (!set) { set = new Set(); failedQueryIds.set(op, set); }
+    set.add(qid);
+    return queryCandidates(op).some((id) => !set.has(id));
   }
 
   function extractQueryId(txt, op) {
     // X bundles list operations as {queryId:"X",operationName:"DeleteTweet",...}
-    // — order varies, so try both directions within a small window.
+    // — quote style, whitespace, and key order vary across Webpack / Vite builds.
+    const q = '["\'`]';
+    const relayGap = '(?:[^{};]|\\{[^{}]*\\}){0,120}?';
     let m =
-      txt.match(new RegExp('queryId:"([a-zA-Z0-9_-]{8,})"[^}]{0,80}?operationName:"' + op + '"')) ||
-      txt.match(new RegExp('operationName:"' + op + '"[^}]{0,200}?queryId:"([a-zA-Z0-9_-]{8,})"')) ||
-      txt.match(new RegExp('"' + op + '"[^}]{0,200}?queryId:"([a-zA-Z0-9_-]{8,})"'));
-    return m ? m[1] : null;
+      txt.match(new RegExp('queryId\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q + '[^}]{0,120}?operationName\\s*:\\s*' + q + op + q)) ||
+      txt.match(new RegExp('operationName\\s*:\\s*' + q + op + q + '[^}]{0,220}?queryId\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q)) ||
+      txt.match(new RegExp(q + op + q + '[^}]{0,220}?queryId\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q)) ||
+      // Modern x-web Vite/Relay ConcreteRequest: {id:`...`,metadata:{},name:`DeleteTweet`}
+      txt.match(new RegExp('\\bid\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q + relayGap + '\\bname\\s*:\\s*' + q + op + q)) ||
+      txt.match(new RegExp('\\bname\\s*:\\s*' + q + op + q + relayGap + '\\bid\\s*:\\s*' + q + '([a-zA-Z0-9_-]{8,64})' + q));
+    return m && isSafeId(m[1]) ? m[1] : null;
+  }
+
+  function collectBundleUrls() {
+    const urls = new Set();
+    const isTwimgJs = (u) => typeof u === 'string' && /^https:\/\/[^/]*twimg\.com\/.+\.js(\?|$)/.test(u);
+    document.querySelectorAll('script[src]').forEach((s) => { if (isTwimgJs(s.src)) urls.add(s.src); });
+    document.querySelectorAll('link[rel="modulepreload"][href], link[rel="preload"][as="script"][href]').forEach((l) => {
+      if (isTwimgJs(l.href)) urls.add(l.href);
+    });
+    try {
+      if (typeof performance !== 'undefined' && performance.getEntriesByType) {
+        for (const e of performance.getEntriesByType('resource')) {
+          if (isTwimgJs(e.name)) urls.add(e.name);
+        }
+      }
+    } catch (e) {}
+    // Bundles most likely to hold the operation->queryId map come first.
+    const rank = (u) =>
+      (/api[._-]/.test(u) ? 4 : 0) +
+      (/main[._-]/.test(u) ? 3 : 0) +
+      (/x-web/.test(u) ? 2 : 0) +
+      (/(client-web|responsive-web|bundle)/.test(u) ? 1 : 0);
+    return [...urls].sort((a, b) => rank(b) - rank(a));
   }
 
   async function discoverQueryIds(force = false) {
     if (resolvedQueries && !force) return resolvedQueries;
     const found = {};
     try {
-      const srcs = [...document.querySelectorAll('script[src]')]
-        .map((s) => s.src)
-        .filter((u) => /(abs\.twimg\.com|twimg\.com).+\.js(\?|$)/.test(u));
-      // Bundles most likely to hold the operation→queryId map come first.
-      const rank = (u) => (/api[._]/.test(u) ? 3 : 0) + (/main[._]/.test(u) ? 2 : 0) + (/(client-web|responsive-web)/.test(u) ? 1 : 0);
-      srcs.sort((a, b) => rank(b) - rank(a));
+      const srcs = collectBundleUrls();
       let tried = 0;
       const deadline = Date.now() + 12000; // never block a run more than ~12s
       for (const url of srcs) {
-        if (found.DeleteTweet && found.UnfavoriteTweet && found.DeleteRetweet) break;
-        if (tried++ >= 16 || Date.now() > deadline) break;
+        if (OPS.every((op) => found[op])) break;
+        if (tried++ >= 40 || Date.now() > deadline) break;
         let txt;
         try {
           const ctrl = new AbortController();
           const t = setTimeout(() => ctrl.abort(), 4000); // per-bundle timeout
           const resp = await fetch(url, { credentials: 'omit', signal: ctrl.signal });
-          txt = await resp.text();
           clearTimeout(t);
+          if (!resp.ok) continue;
+          txt = await resp.text();
         } catch (e) { continue; }
-        for (const op of ['DeleteTweet', 'UnfavoriteTweet', 'DeleteRetweet', 'BookmarksAllDelete']) {
+        for (const op of OPS) {
           if (!found[op]) { const id = extractQueryId(txt, op); if (id) found[op] = id; }
         }
       }
@@ -113,13 +200,27 @@
 
   const STORAGE_KEY = 'xtraclean_state_v2'; // v2: drops pre-ownership-filter queues
   const SETTINGS_KEY = 'xtraclean_settings_v1';
+  const DELETED_KEY = 'xtraclean_deleted_v1'; // compact record of already-deleted kind:id keys
+  const RESERVED_PATHS = new Set([
+    'home', 'explore', 'notifications', 'messages', 'i', 'search', 'settings',
+    'bookmarks', 'lists', 'communities', 'compose', 'grok', 'jobs', 'premium',
+    'tos', 'privacy', 'hashtag', 'intent', 'login', 'logout', 'signup', 'account',
+    'verified', 'download', 'share', 'spaces', 'articles', 'chat',
+  ]);
 
   // --- tiny helpers ----------------------------------------------------------
   const $ = (sel, root = document) => root.querySelector(sel);
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  async function abortableSleep(ms) {
+    const end = Date.now() + ms;
+    while (Date.now() < end && !State.abort) {
+      await sleep(Math.min(500, end - Date.now()));
+    }
+  }
   const fmt = (n) => (n == null ? '0' : n.toLocaleString());
   const nowSec = () => Math.floor(Date.now() / 1000);
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const itemKey = (it) => `${it.kind || 'tweet'}:${it.id}`;
 
   function getCookie(name) {
     const m = document.cookie.match(new RegExp('(?:^|; )' + name + '=([^;]+)'));
@@ -137,15 +238,22 @@
   }
 
   function detectHandle() {
-    // Try the logged-in account from the cookie-bearing DOM, fall back to URL.
+    // 1. Profile nav link is present even when X's sidebar is collapsed to icons.
+    const prof = $('a[data-testid="AppTabBar_Profile_Link"]') || $('a[aria-label="Profile"][href^="/"]');
+    if (prof) {
+      const m = (prof.getAttribute('href') || '').match(/^\/([A-Za-z0-9_]{1,15})(?:\/|$)/);
+      if (m && !RESERVED_PATHS.has(m[1].toLowerCase())) return m[1];
+    }
+    // 2. Account switcher button (expanded sidebar shows @handle in text or aria-label).
     const acct = $('[data-testid="SideNav_AccountSwitcher_Button"]');
     if (acct) {
-      const m = acct.textContent.match(/@(\w{1,15})/);
+      const src = (acct.textContent || '') + ' ' + (acct.getAttribute('aria-label') || '');
+      const m = src.match(/@([A-Za-z0-9_]{1,15})/);
       if (m) return m[1];
     }
-    const m = location.pathname.match(/^\/(\w{1,15})(?:\/|$)/);
-    if (m && !['home', 'explore', 'notifications', 'messages', 'i', 'search', 'settings'].includes(m[1]))
-      return m[1];
+    // 3. Fallback to URL path only when not a reserved route (e.g. direct profile load).
+    const m = location.pathname.match(/^\/([A-Za-z0-9_]{1,15})(?:\/|$)/);
+    if (m && !RESERVED_PATHS.has(m[1].toLowerCase())) return m[1];
     return null;
   }
 
@@ -174,33 +282,37 @@
   }
 
   const Engine = {
-    async call(op, variables) {
+    async call(op, variables, explicitQid = null) {
       const ct0 = getCookie('ct0');
       if (!ct0) throw new Error('NO_AUTH');
-      const qid = activeQuery(op);
-      return fetch(`https://${location.host}/i/api/graphql/${qid}/${op}`, {
+      const qid = explicitQid || activeQuery(op);
+      const res = await fetch(`https://${location.host}/i/api/graphql/${qid}/${op}`, {
         method: 'POST',
         credentials: 'include',
         headers: authHeaders(ct0),
         body: JSON.stringify({ variables, queryId: qid }),
       });
+      return { res, qid };
     },
-    deleteTweet(id) {
-      return this.call('DeleteTweet', { tweet_id: id, dark_request: false });
+    deleteTweet(id, qid) {
+      return this.call('DeleteTweet', { tweet_id: id, dark_request: false }, qid);
     },
-    unlike(id) {
-      return this.call('UnfavoriteTweet', { tweet_id: id });
+    unlike(id, qid) {
+      return this.call('UnfavoriteTweet', { tweet_id: id }, qid);
     },
-    unretweet(sourceId) {
+    unretweet(sourceId, qid) {
       // Undo a repost — needs the ORIGINAL (source) tweet id, not your repost id.
-      return this.call('DeleteRetweet', { source_tweet_id: sourceId, dark_request: false });
+      return this.call('DeleteRetweet', { source_tweet_id: sourceId, dark_request: false }, qid);
+    },
+    bookmarksAllDelete(qid) {
+      return this.call('BookmarksAllDelete', {}, qid);
     },
   };
 
   // Interpret a GraphQL mutation response. X returns HTTP 200 even on failure
   // (with an `errors` array), so we MUST inspect the body — never trust the
   // status code alone. Returns: {state, msg, retry}
-  //   state: 'ok' | 'gone' | 'rate' | 'auth' | 'fail' | 'neterr'
+  //   state: 'ok' | 'gone' | 'rate' | 'auth' | 'stale' | 'notmine' | 'fail' | 'neterr'
   async function interpret(res, op) {
     let body = null;
     try { body = await res.json(); } catch (e) { /* non-JSON (e.g. 404 route) */ }
@@ -209,13 +321,14 @@
     if (res.status === 401 || res.status === 403) return { state: 'auth', msg: 'HTTP ' + res.status };
     // A 404 is an ENDPOINT problem (stale query ID), NOT a deleted item — even
     // when X attaches an error body. Never let it look like success.
-    if (res.status === 404) return { state: 'fail', msg: 'Endpoint 404 — query ID for ' + op + ' is stale/unresolved' };
+    if (res.status === 404) return { state: 'stale', msg: 'Endpoint 404 — query ID for ' + op + ' is stale/unresolved' };
 
     const errs = body && body.errors;
     if (Array.isArray(errs) && errs.length) {
       const msg = errs.map((e) => e.message || ('code ' + e.code)).join('; ');
       if (errs.some((e) => e.code === 88) || /rate limit/i.test(msg)) return { state: 'rate', retry: nowSec() + 900 };
-      if (errs.some((e) => e.code === 32 || e.code === 89 || e.code === 215) || /authenticate|token|bad guest|transaction|persistedquerynotfound|operation not found/i.test(msg))
+      if (/persistedquerynotfound|operation not found/i.test(msg)) return { state: 'stale', msg };
+      if (errs.some((e) => e.code === 32 || e.code === 89 || e.code === 215) || /authenticate|token|bad guest|transaction/i.test(msg))
         return { state: 'auth', msg };
       if (errs.some((e) => e.code === 183) || /another user'?s status|not delete another user/i.test(msg)) return { state: 'notmine', msg };
       // "gone" = the item genuinely no longer exists. Keep this NARROW so a
@@ -247,7 +360,11 @@
     else if (item.action === 'unretweet') { op = 'DeleteRetweet'; p = Engine.unretweet(item.id); }
     else { op = 'DeleteTweet'; p = Engine.deleteTweet(item.id); }
     try {
-      return await interpret(await p, op);
+      const { res, qid } = await p;
+      const out = await interpret(res, op);
+      out.op = op;
+      out.qid = qid;
+      return out;
     } catch (e) {
       if (e.message === 'NO_AUTH') return { state: 'auth', msg: 'not logged in (no ct0 cookie)' };
       return { state: 'neterr', msg: e.message };
@@ -255,7 +372,7 @@
   }
 
   // ===========================================================================
-  // DIRECT MESSAGES ENGINE  (stable v1.1 endpoints)
+  // DIRECT MESSAGES ENGINE  (v1.1 endpoints)
   // ===========================================================================
   const DM = {
     async get(path) {
@@ -270,6 +387,7 @@
     },
     async deleteConversation(id) {
       const ct0 = getCookie('ct0');
+      if (!ct0) throw new Error('NO_AUTH');
       return fetch(`https://${location.host}/i/api/1.1/dm/conversation/${id}/delete.json`, {
         method: 'POST',
         credentials: 'include',
@@ -306,19 +424,28 @@
     const initState = j.inbox_initial_state || {};
     collectConvs(initState, map, users);
     onProgress?.(map.size);
-    let tl = initState.inbox_timelines?.trusted;
-    let cursor = tl?.min_entry_id;
-    let status = tl?.status;
-    let guard = 0;
-    while (cursor && status === 'HAS_MORE' && !State.abort && guard < 200) {
-      guard++;
-      let t = await DM.get(`/i/api/1.1/dm/inbox_timeline/trusted.json?max_id=${cursor}&include_groups=true`);
-      const it = t.inbox_timeline || {};
-      collectConvs(it, map, users);
-      cursor = it.min_entry_id;
-      status = it.status;
-      onProgress?.(map.size);
-      await sleep(450);
+    // Walk both primary ("trusted") and message-request ("untrusted") timelines.
+    for (const bucket of ['trusted', 'untrusted']) {
+      if (State.abort) break;
+      const tl = initState.inbox_timelines?.[bucket];
+      let cursor = tl?.min_entry_id;
+      let status = tl?.status;
+      let guard = 0;
+      while (cursor && status === 'HAS_MORE' && !State.abort && guard < 200) {
+        guard++;
+        try {
+          let t = await DM.get(`/i/api/1.1/dm/inbox_timeline/${bucket}.json?max_id=${cursor}&include_groups=true`);
+          const it = t.inbox_timeline || {};
+          collectConvs(it, map, users);
+          cursor = it.min_entry_id;
+          status = it.status;
+          onProgress?.(map.size);
+          await abortableSleep(450);
+        } catch (e) {
+          if (bucket === 'untrusted') break; // optional message-request bucket
+          throw e;
+        }
+      }
     }
     State._dmUsers = users;
     return [...map.values()].map((c) => ({
@@ -343,6 +470,7 @@
     },
     post(path) {
       const ct0 = getCookie('ct0');
+      if (!ct0) throw new Error('NO_AUTH');
       return fetch(`https://${location.host}${path}`, {
         method: 'POST', credentials: 'include',
         headers: { ...authHeaders(ct0, false), 'content-type': 'application/x-www-form-urlencoded' }, body: '',
@@ -358,40 +486,58 @@
       }
       return ids;
     },
-    bookmarksAllDelete() {
-      const ct0 = getCookie('ct0');
-      const qid = activeQuery('BookmarksAllDelete');
-      return fetch(`https://${location.host}/i/api/graphql/${qid}/BookmarksAllDelete`, {
-        method: 'POST', credentials: 'include', headers: authHeaders(ct0),
-        body: JSON.stringify({ variables: {}, queryId: qid }),
-      });
+    bookmarksAllDelete(qid) {
+      return Engine.bookmarksAllDelete(qid);
     },
   };
 
   async function wipeUsers(kind, label) {
+    if (State.status === 'running' || State.status === 'scanning') { toast('Another job is already running.', 'warn'); return; }
     if (!getCookie('ct0')) { toast('Log in to X in this tab first.', 'err'); return; }
     if (!confirm(`Remove ALL ${label}? This can't be undone.`)) return;
     State.abort = false;
-    toast(`Finding ${label}…`);
-    let ids;
-    try { ids = await FP.listIds(kind); } catch (e) { toast(`Couldn't list ${label} (${e.message}).`, 'err'); return; }
-    if (!ids.length) { toast(`No ${label} found.`, 'ok'); return; }
-    const ep = kind === 'mutes/users' ? 'mutes/users/destroy' : 'blocks/destroy';
-    let done = 0;
-    for (const id of ids) {
-      if (State.abort) break;
-      try {
-        const r = await FP.post(`/i/api/1.1/${ep}.json?user_id=${id}`);
-        if (r.ok || r.status === 404) done++;
-        else if (r.status === 429) { toast('Rate limited — pausing 60s…', 'warn'); await sleep(60000); continue; }
-      } catch (e) {}
-      if (done % 5 === 0) { toast(`${label}: ${fmt(done)}/${fmt(ids.length)}`); renderFootprint(); }
-      await sleep(450);
+    State.status = 'running';
+    let done = 0, failed = 0, consecFail = 0;
+    try {
+      toast(`Finding ${label}…`);
+      let ids;
+      try { ids = await FP.listIds(kind); } catch (e) { toast(`Couldn't list ${label} (${e.message}).`, 'err'); return; }
+      if (!ids.length) { toast(`No ${label} found.`, 'ok'); return; }
+      const ep = kind === 'mutes/users' ? 'mutes/users/destroy' : 'blocks/destroy';
+      for (let i = 0; i < ids.length; i++) {
+        if (State.abort) break;
+        const id = ids[i];
+        try {
+          const r = await FP.post(`/i/api/1.1/${ep}.json?user_id=${id}`);
+          if (r.ok || r.status === 404) {
+            done++; consecFail = 0;
+            if (done % 5 === 0) { toast(`${label}: ${fmt(done)}/${fmt(ids.length)}`); renderFootprint(); }
+          } else if (r.status === 429) {
+            const waitSec = clamp(rateReset(r) - nowSec(), 15, 900);
+            toast(`Rate limited — pausing ${waitSec}s…`, 'warn');
+            await abortableSleep(waitSec * 1000);
+            i--; // retry this same user after rate-limit pause
+            continue;
+          } else if (r.status === 401 || r.status === 403) {
+            toast(`X rejected ${label} removal (HTTP ${r.status}). Reload X and try again.`, 'err');
+            break;
+          } else {
+            failed++; consecFail++;
+            if (consecFail >= 5) { toast(`Stopping ${label} — X returned HTTP ${r.status} repeatedly.`, 'err'); break; }
+          }
+        } catch (e) {
+          failed++; consecFail++;
+          if (consecFail >= 5) { toast(`Stopping ${label} — network errors (${e.message}).`, 'err'); break; }
+        }
+        await abortableSleep(450);
+      }
+      State.footprint[label] = (State.footprint[label] || 0) + done;
+      toast(`Removed ${fmt(done)} ${label}${failed ? ` (${fmt(failed)} failed)` : ''}.`, done ? 'ok' : (failed ? 'err' : 'warn'));
+      if (done) confetti();
+    } finally {
+      State.status = 'idle';
+      renderFootprint();
     }
-    State.footprint[label] = (State.footprint[label] || 0) + done;
-    toast(`Removed ${fmt(done)} ${label}.`, 'ok');
-    if (done) confetti();
-    renderFootprint();
   }
 
   async function clearBookmarks() {
@@ -399,17 +545,37 @@
     if (!confirm('Delete ALL your bookmarks? This cannot be undone.')) return;
     toast('Clearing bookmarks…');
     await ensureAdapter(); await discoverQueryIds();
-    try {
-      const r = await FP.bookmarksAllDelete();
-      let body = null; try { body = await r.json(); } catch (e) {}
-      if (r.ok && body && body.data && !(body.errors && body.errors.length)) {
-        State.footprint.bookmarks = 'all cleared';
-        toast('All bookmarks cleared. 🎉', 'ok'); confetti();
-      } else {
-        const msg = body && body.errors && body.errors.length ? body.errors[0].message : 'HTTP ' + r.status;
-        toast('Bookmark wipe failed: ' + msg, 'err');
+    let refreshed = false;
+    let lastMsg = 'unknown error';
+    for (let attempt = 0; attempt < 6; attempt++) {
+      try {
+        const { res, qid } = await FP.bookmarksAllDelete();
+        const out = await interpret(res, 'BookmarksAllDelete');
+        if (out.state === 'ok') {
+          State.footprint.bookmarks = 'all cleared';
+          toast('All bookmarks cleared. 🎉', 'ok'); confetti();
+          renderFootprint();
+          return;
+        }
+        lastMsg = out.msg || out.state;
+        if (out.state === 'stale') {
+          const hasMore = markQueryFailed('BookmarksAllDelete', qid);
+          if (!refreshed) {
+            refreshed = true;
+            await ensureAdapter(true);
+            await discoverQueryIds(true);
+          }
+          if (hasMore || queryCandidates('BookmarksAllDelete').some((id) => !(failedQueryIds.get('BookmarksAllDelete')?.has(id)))) {
+            continue;
+          }
+        }
+        break;
+      } catch (e) {
+        lastMsg = e.message;
+        break;
       }
-    } catch (e) { toast('Bookmark wipe error: ' + e.message, 'err'); }
+    }
+    toast('Bookmark wipe failed: ' + lastMsg, 'err');
     renderFootprint();
   }
 
@@ -441,10 +607,11 @@
   const State = {
     handle: null,
     source: 'live', // 'live' | 'archive'
-    items: [], // scanned/imported pool: {id,kind,type,text,time,likes,retweets,replies,media,pinned}
-    queue: [], // filtered ids queued for deletion (subset of items by id)
+    items: [], // scanned/imported pool: {id,kind,type,text,time,likes,retweets,replies,media,pinned,author,action}
+    queue: [], // filtered itemKeys ("kind:id") queued for deletion
+    deletedKeys: new Set(), // persisted record of already-deleted kind:id keys
     status: 'idle', // idle|scanning|running|paused|done
-    progress: { done: 0, failed: 0, total: 0, startedAt: 0 },
+    progress: { done: 0, failed: 0, skipped: 0, total: 0, startedAt: 0 },
     pauseUntil: 0, // epoch sec, when rate-limited
     log: [],
     abort: false,
@@ -479,18 +646,56 @@
     lastAutoRun: 0, // epoch sec
   };
 
+  function recordDeletedKey(key) {
+    if (!key) return;
+    State.deletedKeys.add(key);
+    // Cap history at 200k entries (~4.5MB max) to stay comfortably within storage quota.
+    if (State.deletedKeys.size > 200000) {
+      const first = State.deletedKeys.values().next().value;
+      if (first) State.deletedKeys.delete(first);
+    }
+  }
+
+  function saveDeletedKeys() {
+    try {
+      const text = [...State.deletedKeys].join('\n');
+      const p = chrome.storage.local.set({ [DELETED_KEY]: text });
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
+  }
+
+  function clearDeletedKeys() {
+    State.deletedKeys.clear();
+    try {
+      const p = chrome.storage.local.remove(DELETED_KEY);
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
+  }
+
   async function loadPersisted() {
     try {
-      const data = await chrome.storage.local.get([STORAGE_KEY, SETTINGS_KEY]);
-      if (data[SETTINGS_KEY]) Object.assign(Settings, data[SETTINGS_KEY]);
+      const data = await chrome.storage.local.get([STORAGE_KEY, SETTINGS_KEY, DELETED_KEY]);
+      if (data[SETTINGS_KEY]) {
+        const saved = data[SETTINGS_KEY];
+        const savedTypes = saved.types;
+        const savedAuto = saved.autoClean;
+        Object.assign(Settings, saved);
+        if (savedTypes && typeof savedTypes === 'object') Settings.types = { ...Settings.types, ...savedTypes };
+        if (savedAuto && typeof savedAuto === 'object') Settings.autoClean = { ...Settings.autoClean, ...savedAuto };
+      }
+      if (typeof data[DELETED_KEY] === 'string' && data[DELETED_KEY]) {
+        for (const k of data[DELETED_KEY].split('\n')) {
+          if (k) State.deletedKeys.add(k);
+        }
+      }
       if (data[STORAGE_KEY]) {
         const s = data[STORAGE_KEY];
         if (s.queue?.length && (s.status === 'running' || s.status === 'paused')) {
           State.items = s.items || [];
           State.queue = s.queue || [];
-          State.progress = s.progress || State.progress;
+          State.progress = { done: 0, failed: 0, skipped: 0, total: 0, startedAt: 0, ...(s.progress || {}) };
           State.status = 'paused'; // resume manually
-          State.handle = s.handle;
+          State.handle = s.handle || detectHandle();
           return true; // had a resumable job
         }
       }
@@ -498,27 +703,50 @@
     return false;
   }
 
+  function compactItemsForStorage(items, queue) {
+    // Only persist items still in the remaining queue so large archives never
+    // blow past chrome.storage.local's 10MB quota.
+    const qSet = new Set(queue);
+    const needed = items.filter((i) => qSet.has(itemKey(i)) || qSet.has(i.id));
+    if (needed.length <= 4000) return needed;
+    // For huge queues (e.g. 40k+ archive tweets), strip full text so resume stays tiny (<2MB).
+    return needed.map((i) => ({ id: i.id, kind: i.kind, type: i.type, action: i.action, author: i.author || null }));
+  }
+
   function persist() {
     try {
-      chrome.storage.local.set({
-        [STORAGE_KEY]: {
+      const payload = { [SETTINGS_KEY]: Settings };
+      if (State.queue.length && (State.status === 'running' || State.status === 'paused')) {
+        payload[STORAGE_KEY] = {
           handle: State.handle,
-          items: State.items,
+          items: compactItemsForStorage(State.items, State.queue),
           queue: State.queue,
           progress: State.progress,
           status: State.status,
-        },
-        [SETTINGS_KEY]: Settings,
-      });
+        };
+      }
+      const p = chrome.storage.local.set(payload);
+      if (p && p.catch) {
+        p.catch((err) => {
+          console.warn('[XtraClean] persist failed:', err);
+          logLine('Warning: could not save resume checkpoint (' + (err?.message || err) + ').', 'warn');
+        });
+      }
     } catch (e) {}
   }
 
   function saveSettingsOnly() {
-    try { chrome.storage.local.set({ [SETTINGS_KEY]: Settings }); } catch (e) {}
+    try {
+      const p = chrome.storage.local.set({ [SETTINGS_KEY]: Settings });
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
   }
 
   function clearPersisted() {
-    try { chrome.storage.local.remove(STORAGE_KEY); } catch (e) {}
+    try {
+      const p = chrome.storage.local.remove(STORAGE_KEY);
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
   }
 
   function logLine(msg, kind = 'info') {
@@ -542,7 +770,26 @@
     return Math.round(n);
   }
 
-  function scrapeArticle(article, kind) {
+  function isThreadedReplyArticle(article) {
+    // On /with_replies, X connects replies to their parent tweet via a vertical
+    // connector sibling immediately before the avatar column (or a "Replying to"
+    // header outside tweetText). Checking outside tweetText avoids false positives
+    // when a normal post happens to contain the words "Replying to".
+    const textEl = article.querySelector('[data-testid="tweetText"]');
+    const bodyText = textEl ? textEl.textContent : '';
+    const rawHead = (article.textContent || '').slice(0, 450);
+    const headWithoutBody = bodyText ? rawHead.replace(bodyText.slice(0, 200), '') : rawHead;
+    if (/Replying to\b/i.test(headWithoutBody)) return true;
+    // Detect thread connector line directly above the user's avatar on /with_replies.
+    if (/\/with_replies\/?$/i.test(location.pathname)) {
+      const av = article.querySelector('[data-testid="Tweet-User-Avatar"]');
+      const prev = av && av.parentElement && av.parentElement.previousElementSibling;
+      if (prev && prev.childElementCount === 0 && (prev.textContent || '').trim() === '') return true;
+    }
+    return false;
+  }
+
+  function scrapeArticle(article, kind, me = '') {
     // canonical status id + timestamp come from the <time>'s anchor
     const timeEl = article.querySelector('time[datetime]');
     let id = null,
@@ -552,28 +799,36 @@
       article.querySelector('a[href*="/status/"]');
     let author = null;
     if (link) {
-      // href is /<authorHandle>/status/<id> — gives us BOTH the id and the author
-      const m = link.getAttribute('href').match(/^\/([^/]+)\/status\/(\d+)/);
+      // href is /<authorHandle>/status/<id> (or full URL) — gives BOTH id and author
+      const m = (link.getAttribute('href') || '').match(/(?:^|(?:x|twitter)\.com)\/([^/]+)\/status\/(\d+)/);
       if (m) { author = m[1]; id = m[2]; }
     }
     if (!id) return null;
 
     const textEl = article.querySelector('[data-testid="tweetText"]');
     const text = textEl ? textEl.textContent : '';
-    const social = article.querySelector('[data-testid="socialContext"]')?.textContent || '';
-    const isRepost = /repost|retweet/i.test(social);
-    const isReply = /Replying to/i.test(article.textContent.slice(0, 400));
+    const socialEl = article.querySelector('[data-testid="socialContext"]');
+    const social = socialEl ? socialEl.textContent : '';
+    const pinned = /Pinned/i.test(social);
+    const hasUnretweetBtn = !!article.querySelector('[data-testid="unretweet"]');
+    const isOtherAuthor = !!(me && author && author.toLowerCase() !== me);
+    // Repost detection works across locales: English text OR active unretweet
+    // button with a non-pinned socialContext / other author on your profile.
+    const isRepost =
+      /repost|retweet/i.test(social) ||
+      (kind === 'tweet' && hasUnretweetBtn && (isOtherAuthor || (!!socialEl && !pinned)));
+    const isReply = !isRepost && isThreadedReplyArticle(article);
     const hasQuote = article.querySelectorAll('[data-testid="tweetText"]').length > 1 ||
       !!article.querySelector('div[role="link"] time');
     const media =
       !!article.querySelector('[data-testid="tweetPhoto"], [data-testid="videoPlayer"], video, [data-testid="card.layoutLarge.media"]');
-    const pinned = /Pinned/i.test(social);
 
     // engagement from the action group aria-label e.g. "3 replies, 5 reposts, 12 likes"
+    // with per-button fallback for non-English locales / layout changes.
     let likes = 0, retweets = 0, replies = 0;
     const group = article.querySelector('[role="group"][aria-label]');
     if (group) {
-      const al = group.getAttribute('aria-label');
+      const al = group.getAttribute('aria-label') || '';
       const lk = al.match(/([\d,.]+[KM]?)\s+likes?/i);
       const rt = al.match(/([\d,.]+[KM]?)\s+reposts?/i);
       const rp = al.match(/([\d,.]+[KM]?)\s+repl(?:y|ies)/i);
@@ -581,6 +836,14 @@
       if (rt) retweets = parseCount(rt[1]);
       if (rp) replies = parseCount(rp[1]);
     }
+    const btnCount = (sel) => {
+      const b = article.querySelector(sel);
+      if (!b) return 0;
+      return parseCount(b.textContent || b.getAttribute('aria-label') || '');
+    };
+    if (!likes) likes = btnCount('[data-testid="like"], [data-testid="unlike"]');
+    if (!retweets) retweets = btnCount('[data-testid="retweet"], [data-testid="unretweet"]');
+    if (!replies) replies = btnCount('[data-testid="reply"]');
 
     let type = 'post';
     if (isRepost) type = 'repost';
@@ -592,93 +855,121 @@
     return { id, kind, type, text, time, likes, retweets, replies, media, pinned, author, action };
   }
 
-  async function liveScan() {
+  async function liveScan({ silent = false } = {}) {
+    if (State.status === 'scanning' || State.status === 'running') {
+      if (!silent) toast('Already busy — click Stop first.', 'warn');
+      return;
+    }
     State.status = 'scanning';
     State.abort = false;
-    const onLikes = /\/likes\/?$/.test(location.pathname);
+    State.handle = detectHandle() || State.handle;
+    const onLikes = /\/likes\/?$/i.test(location.pathname);
     const kind = onLikes ? 'like' : 'tweet';
     // Guard: scanning anything other than YOUR OWN profile/likes will collect
     // tweets you can't delete — X will reject them. Warn loudly.
     if (!isOwnProfilePage()) {
       logLine('You’re not on your own profile/Likes page — scanning here collects posts you can’t delete. Open x.com/<you> first.', 'warn');
-      toast('Open your own Profile or Likes page before scanning.', 'warn');
+      if (!silent) toast('Open your own Profile or Likes page before scanning.', 'warn');
     }
     // Likes live ONLY on the Likes page. If the user wants likes gone but is
     // scanning their profile, they'll collect zero likes — call it out loudly.
-    if (!onLikes && Settings.deleteLikes) {
+    if (!silent && !onLikes && Settings.deleteLikes) {
       logLine('Heads up: this is your profile — it does NOT include your Likes. To remove likes, open your Likes page (x.com/you/likes) and scan there.', 'warn');
       toast('To delete Likes, scan your Likes page — they’re not on your profile.', 'warn');
     }
     logLine(`Scanning ${onLikes ? 'Likes' : 'profile'} timeline…`);
     const me = (State.handle || detectHandle() || '').toLowerCase();
-    const seen = new Map(State.items.map((i) => [i.id, i]));
+    const seen = new Map(State.items.map((i) => [itemKey(i), i]));
     let stagnant = 0,
+      spinnerWaits = 0,
       iterations = 0,
       skipped = 0;
-    const maxStagnant = 6;
+    const maxStagnant = 10;
 
-    while (!State.abort) {
-      const articles = document.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
-      let added = 0;
-      for (const a of articles) {
-        const item = scrapeArticle(a, kind);
-        if (!item || seen.has(item.id)) continue;
-        // Ownership filter: on the profile, only keep things you can actually act on.
-        // - reposts (you can un-repost, even though the author shown is someone else)
-        // - tweets/replies authored by YOU
-        // Skip context tweets (the parent you replied to, others' quoted tweets, etc.).
-        if (kind === 'tweet' && me) {
-          const mine = item.author && item.author.toLowerCase() === me;
-          if (item.action !== 'unretweet' && !mine) { skipped++; continue; }
+    try {
+      while (!State.abort) {
+        const articles = document.querySelectorAll('article[data-testid="tweet"], article[role="article"]');
+        let added = 0;
+        for (const a of articles) {
+          const item = scrapeArticle(a, kind, me);
+          if (!item) continue;
+          const key = itemKey(item);
+          if (seen.has(key)) continue;
+          // Ownership filter: on the profile, only keep things you can actually act on.
+          // - reposts (you can un-repost, even though the author shown is someone else)
+          // - tweets/replies authored by YOU
+          // Skip context tweets (the parent you replied to, others' quoted tweets, etc.).
+          if (kind === 'tweet' && me) {
+            const mine = item.author && item.author.toLowerCase() === me;
+            if (item.action !== 'unretweet' && !mine) { skipped++; continue; }
+          }
+          seen.set(key, item);
+          added++;
         }
-        seen.set(item.id, item);
-        added++;
+        State.items = [...seen.values()];
+        renderPool();
+        if (added === 0) {
+          // Don't give up prematurely while X is visibly loading the next timeline page.
+          const loading = !!document.querySelector('main [role="progressbar"]');
+          if (loading && spinnerWaits < 12) {
+            spinnerWaits++;
+          } else {
+            stagnant++;
+          }
+        } else {
+          stagnant = 0;
+          spinnerWaits = 0;
+        }
+        if (stagnant >= maxStagnant) break;
+        if (Settings.maxScroll && State.items.length >= Settings.maxScroll) break;
+        window.scrollBy(0, window.innerHeight * 0.9);
+        iterations++;
+        await abortableSleep(900);
+        // nudge: sometimes X needs a tiny scroll-up to trigger loading
+        if (iterations % 6 === 0 && !State.abort) { window.scrollBy(0, -60); await abortableSleep(250); }
       }
-      State.items = [...seen.values()];
-      renderPool();
-      if (added === 0) stagnant++;
-      else stagnant = 0;
-      if (stagnant >= maxStagnant) break;
-      if (Settings.maxScroll && State.items.length >= Settings.maxScroll) break;
-      window.scrollBy(0, window.innerHeight * 0.9);
-      iterations++;
-      await sleep(750);
-      // nudge: sometimes X needs a tiny scroll-up to trigger loading
-      if (iterations % 8 === 0) { window.scrollBy(0, -40); await sleep(200); }
+      window.scrollTo(0, 0);
+    } finally {
+      State.status = 'idle';
     }
-    window.scrollTo(0, 0);
-    State.status = 'idle';
-    logLine(`Scan complete — found ${fmt(State.items.length)} of yours${skipped ? ` (skipped ${fmt(skipped)} you can’t delete)` : ''}.`, 'ok');
+    logLine(`Scan complete — found ${fmt(State.items.length)} item(s)${skipped ? ` (skipped ${fmt(skipped)} you can’t delete)` : ''}.`, 'ok');
     renderPool();
-    applyFilters();
+    if (!silent) applyFilters();
   }
 
   // ===========================================================================
   // ARCHIVE PARSER  (tweets.js / like.js from your official X data export)
   // ===========================================================================
   function parseArchiveFile(filename, text) {
-    // Files look like:  window.YTD.tweets.part0 = [ ... ]
+    // Files look like:  window.YTD.tweets.part0 = [ ... ] (optionally with trailing ;)
     const eq = text.indexOf('=');
-    const json = eq >= 0 ? text.slice(eq + 1) : text;
+    const json = (eq >= 0 ? text.slice(eq + 1) : text).trim().replace(/;+\s*$/, '');
     let data;
     try {
       data = JSON.parse(json);
     } catch (e) {
       throw new Error(`Couldn't parse ${filename}: ${e.message}`);
     }
+    if (!Array.isArray(data)) throw new Error(`Unexpected format in ${filename}: expected a JSON array.`);
     const out = [];
-    const isLike = /like/i.test(filename);
+    const nameIsLike = /like/i.test(filename);
     for (const row of data) {
+      if (!row || typeof row !== 'object') continue;
+      const isLike = nameIsLike || (row.like && !row.tweet);
       if (isLike) {
         const l = row.like || row;
         const id = l.tweetId || l.tweet_id;
-        if (id) out.push({ id: String(id), kind: 'like', type: 'post', text: l.fullText || '', time: null, likes: 0, retweets: 0, replies: 0, media: false, pinned: false });
+        if (id) out.push({ id: String(id), kind: 'like', type: 'post', text: l.fullText || '', time: null, likes: 0, retweets: 0, replies: 0, media: false, pinned: false, author: null, action: 'delete' });
       } else {
         const t = row.tweet || row;
         const id = t.id_str || t.id || t.tweet_id;
         if (!id) continue;
         const text = t.full_text || t.text || '';
-        const time = t.created_at ? new Date(t.created_at).toISOString() : null;
+        let time = null;
+        if (t.created_at) {
+          const dt = new Date(t.created_at);
+          if (!Number.isNaN(dt.getTime())) time = dt.toISOString();
+        }
         const isReply = !!(t.in_reply_to_status_id_str || t.in_reply_to_user_id_str);
         const isRepost = /^RT @/.test(text);
         const isQuote = !!(t.is_quote_status);
@@ -687,9 +978,9 @@
           id: String(id), kind: 'tweet',
           type: isRepost ? 'repost' : isQuote ? 'quote' : isReply ? 'reply' : 'post',
           text, time,
-          likes: parseInt(t.favorite_count || 0, 10),
-          retweets: parseInt(t.retweet_count || 0, 10),
-          replies: 0, media, pinned: false,
+          likes: parseInt(t.favorite_count || 0, 10) || 0,
+          retweets: parseInt(t.retweet_count || 0, 10) || 0,
+          replies: 0, media, pinned: false, author: State.handle || null,
           // archive doesn't carry the source-tweet id for reposts, so we can only
           // attempt a normal delete; live-scan handles un-reposting properly.
           action: 'delete',
@@ -701,8 +992,9 @@
 
   async function importArchiveFiles(fileList) {
     State.source = 'archive';
-    const seen = new Map(State.items.map((i) => [i.id, i]));
+    const seen = new Map(State.items.map((i) => [itemKey(i), i]));
     let total = 0;
+    let skippedDeleted = 0;
     // Expand any .zip into its relevant .js entries; pass .js straight through.
     const entries = [];
     for (const file of fileList) {
@@ -723,52 +1015,117 @@
     for (const { name, text } of entries) {
       try {
         const parsed = parseArchiveFile(name, text);
-        for (const it of parsed) if (!seen.has(it.id)) { seen.set(it.id, it); total++; }
-        logLine(`Imported ${fmt(parsed.length)} from ${name}`, 'ok');
+        let added = 0;
+        for (const it of parsed) {
+          const key = itemKey(it);
+          if (State.deletedKeys.has(key)) { skippedDeleted++; continue; }
+          if (!seen.has(key)) { seen.set(key, it); total++; added++; }
+        }
+        logLine(`Imported ${fmt(added)} from ${name}`, 'ok');
       } catch (e) {
         logLine(e.message, 'err');
       }
     }
     State.items = [...seen.values()];
+    if (skippedDeleted) {
+      logLine(`Skipped ${fmt(skippedDeleted)} item(s) already deleted in earlier sessions.`, 'ok');
+    }
     logLine(`Archive pool: ${fmt(State.items.length)} item(s).`, 'ok');
     renderPool();
     applyFilters();
     return total;
   }
 
-  // Dependency-free ZIP reader: pulls the tweets*/like .js entries out of the
-  // raw X data-archive .zip and inflates them. No unzip step needed.
+  // Read a 64-bit unsigned little-endian integer as a JS Number (safe up to 9PB).
+  function readU64(dv, off) {
+    const lo = dv.getUint32(off, true);
+    const hi = dv.getUint32(off + 4, true);
+    return hi * 4294967296 + lo;
+  }
+
+  async function readSliceBytes(file, start, end) {
+    const ab = await file.slice(start, end).arrayBuffer();
+    return new Uint8Array(ab);
+  }
+
+  // Dependency-free streaming ZIP + ZIP64 reader: uses file.slice() so even
+  // multi-gigabyte X archives with media never load the whole .zip into RAM.
   async function extractArchiveZip(file) {
-    const buf = new Uint8Array(await file.arrayBuffer());
-    const dv = new DataView(buf.buffer);
-    const want = /(^|\/)(tweets?|like)(-part\d+)?\.js$/i;
-    // locate End Of Central Directory (0x06054b50), scanning from the end
-    let eocd = -1;
-    for (let i = buf.length - 22; i >= 0 && i > buf.length - 22 - 65536; i--) {
-      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-    }
-    if (eocd < 0) throw new Error('not a valid .zip');
-    let cd = dv.getUint32(eocd + 16, true);
-    const out = [];
+    const size = file.size;
+    if (size < 22) throw new Error('not a valid .zip');
+    const want = /(^|\/)(tweets?|likes?)(-part\d+)?\.js$/i;
     const td = new TextDecoder('utf-8');
-    while (cd < buf.length && dv.getUint32(cd, true) === 0x02014b50) {
-      const method = dv.getUint16(cd + 10, true);
-      const compSize = dv.getUint32(cd + 20, true);
-      const fnLen = dv.getUint16(cd + 28, true);
-      const extraLen = dv.getUint16(cd + 30, true);
-      const cmtLen = dv.getUint16(cd + 32, true);
-      const lho = dv.getUint32(cd + 42, true);
-      const name = td.decode(buf.subarray(cd + 46, cd + 46 + fnLen));
+
+    // 1. Read only the tail (up to 65557 bytes) to locate EOCD (0x06054b50).
+    const tailLen = Math.min(size, 65557);
+    const tailStart = size - tailLen;
+    const tail = await readSliceBytes(file, tailStart, size);
+    const tdv = new DataView(tail.buffer, tail.byteOffset, tail.byteLength);
+    let eocdRel = -1;
+    for (let i = tail.length - 22; i >= 0; i--) {
+      if (tdv.getUint32(i, true) === 0x06054b50) { eocdRel = i; break; }
+    }
+    if (eocdRel < 0) throw new Error('not a valid .zip');
+
+    let cdSize = tdv.getUint32(eocdRel + 12, true);
+    let cdOffset = tdv.getUint32(eocdRel + 16, true);
+
+    // 2. ZIP64 EOCD Locator (0x07064b50) sits 20 bytes before EOCD when used.
+    if ((cdOffset === 0xffffffff || cdSize === 0xffffffff) && eocdRel >= 20 && tdv.getUint32(eocdRel - 20, true) === 0x07064b50) {
+      const z64Off = readU64(tdv, eocdRel - 12);
+      const z64 = await readSliceBytes(file, z64Off, z64Off + 56);
+      const zdv = new DataView(z64.buffer, z64.byteOffset, z64.byteLength);
+      if (zdv.getUint32(0, true) === 0x06064b50) {
+        cdSize = readU64(zdv, 40);
+        cdOffset = readU64(zdv, 48);
+      }
+    }
+
+    // 3. Read ONLY the Central Directory bytes.
+    const cdBuf = await readSliceBytes(file, cdOffset, Math.min(size, cdOffset + cdSize));
+    const cdv = new DataView(cdBuf.buffer, cdBuf.byteOffset, cdBuf.byteLength);
+    const out = [];
+    let pos = 0;
+    while (pos + 46 <= cdBuf.length && cdv.getUint32(pos, true) === 0x02014b50) {
+      const method = cdv.getUint16(pos + 10, true);
+      let compSize = cdv.getUint32(pos + 20, true);
+      let uncompSize = cdv.getUint32(pos + 24, true);
+      const fnLen = cdv.getUint16(pos + 28, true);
+      const extraLen = cdv.getUint16(pos + 30, true);
+      const cmtLen = cdv.getUint16(pos + 32, true);
+      let lho = cdv.getUint32(pos + 42, true);
+      const name = td.decode(cdBuf.subarray(pos + 46, pos + 46 + fnLen));
+
+      // Parse ZIP64 extra field (header id 0x0001) if any 32-bit field overflowed.
+      if (compSize === 0xffffffff || uncompSize === 0xffffffff || lho === 0xffffffff) {
+        let ex = pos + 46 + fnLen;
+        const exEnd = Math.min(cdBuf.length, ex + extraLen);
+        while (ex + 4 <= exEnd) {
+          const eid = cdv.getUint16(ex, true);
+          const esz = cdv.getUint16(ex + 2, true);
+          if (eid === 0x0001) {
+            let p64 = ex + 4;
+            if (uncompSize === 0xffffffff && p64 + 8 <= exEnd) { uncompSize = readU64(cdv, p64); p64 += 8; }
+            if (compSize === 0xffffffff && p64 + 8 <= exEnd) { compSize = readU64(cdv, p64); p64 += 8; }
+            if (lho === 0xffffffff && p64 + 8 <= exEnd) { lho = readU64(cdv, p64); }
+            break;
+          }
+          ex += 4 + esz;
+        }
+      }
+
       if (want.test(name)) {
-        // local header tells us the true data offset (its own fn/extra lengths)
-        const lfn = dv.getUint16(lho + 26, true);
-        const lex = dv.getUint16(lho + 28, true);
+        // Read only this entry's local header + compressed bytes.
+        const lh = await readSliceBytes(file, lho, lho + 30);
+        const ldv = new DataView(lh.buffer, lh.byteOffset, lh.byteLength);
+        const lfn = ldv.getUint16(26, true);
+        const lex = ldv.getUint16(28, true);
         const start = lho + 30 + lfn + lex;
-        const comp = buf.subarray(start, start + compSize);
+        const comp = await readSliceBytes(file, start, start + compSize);
         const raw = method === 0 ? comp : await inflateRaw(comp);
         out.push({ name: name.toLowerCase(), text: td.decode(raw) });
       }
-      cd += 46 + fnLen + extraLen + cmtLen;
+      pos += 46 + fnLen + extraLen + cmtLen;
     }
     return out;
   }
@@ -785,7 +1142,8 @@
   function buildMatcher(cfg = Settings) {
     const from = cfg.dateFrom ? new Date(cfg.dateFrom + 'T00:00:00') : null;
     const to = cfg.dateTo ? new Date(cfg.dateTo + 'T23:59:59') : null;
-    const keepAbove = cfg.keepAboveLikes !== '' && cfg.keepAboveLikes != null ? parseInt(cfg.keepAboveLikes, 10) : null;
+    const parsedKeep = cfg.keepAboveLikes !== '' && cfg.keepAboveLikes != null ? parseInt(cfg.keepAboveLikes, 10) : null;
+    const keepAbove = parsedKeep != null && !Number.isNaN(parsedKeep) ? parsedKeep : null;
     const protect = new Set(
       (cfg.protectIds || '').split(/[\s,]+/).map((s) => s.trim()).filter(Boolean)
     );
@@ -804,14 +1162,16 @@
       if (it.kind === 'tweet' && !cfg.deleteTweets) return false;
       // type gates (only for tweets)
       if (it.kind === 'tweet' && cfg.types && !cfg.types[it.type]) return false;
-      // date
-      if (it.time) {
+      // date: when a date filter is active, never delete undated items (e.g. archive likes)
+      if (from || to) {
+        if (!it.time) return false;
         const d = new Date(it.time);
+        if (Number.isNaN(d.getTime())) return false;
         if (from && d < from) return false;
         if (to && d > to) return false;
       }
       // protect popular
-      if (keepAbove != null && it.likes >= keepAbove) return false;
+      if (keepAbove != null && (it.likes || 0) >= keepAbove) return false;
       // media
       if (cfg.mediaFilter === 'only' && !it.media) return false;
       if (cfg.mediaFilter === 'none' && it.media) return false;
@@ -828,7 +1188,7 @@
   function applyFilters() {
     const match = buildMatcher();
     const matched = State.items.filter(match);
-    State.queue = matched.map((i) => i.id);
+    State.queue = matched.map((i) => itemKey(i));
     State._matchedItems = matched;
     renderPreview(matched);
     return matched;
@@ -837,6 +1197,11 @@
   // ===========================================================================
   // BACKUP  (download everything matched before you nuke it — solves "no undo")
   // ===========================================================================
+  function itemUrl(i) {
+    const h = i.author || (i.kind === 'tweet' && i.action !== 'unretweet' ? State.handle : null);
+    return h ? `https://x.com/${h}/status/${i.id}` : `https://x.com/i/status/${i.id}`;
+  }
+
   function downloadBackup() {
     const items = State._matchedItems || State.items;
     if (!items.length) { logLine('Nothing to back up — run a scan/import and apply filters first.', 'warn'); return; }
@@ -848,7 +1213,7 @@
       items: items.map((i) => ({
         id: i.id, kind: i.kind, type: i.type, date: i.time,
         text: i.text, likes: i.likes, retweets: i.retweets,
-        url: State.handle ? `https://x.com/${State.handle}/status/${i.id}` : `https://x.com/i/status/${i.id}`,
+        url: itemUrl(i),
       })),
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
@@ -897,7 +1262,7 @@
       list.innerHTML=rows.slice(0,5000).map(function(d){
         var dt=d.date?new Date(d.date).toLocaleDateString():'';
         var tag=d.kind==='like'?'♥ like':d.type;
-        return '<div class="card"><div class="m"><span class="tag">'+tag+'</span><span class="dt">'+dt+'</span>'+(d.likes?'<span class="lk">♥ '+d.likes+'</span>':'')+'<a href="'+d.url+'" target="_blank" rel="noopener">open ↗</a></div><div class="tx">'+esc(d.text||'(no text)')+'</div></div>';
+        return '<div class="card"><div class="m"><span class="tag">'+esc(tag)+'</span><span class="dt">'+esc(dt)+'</span>'+(d.likes?'<span class="lk">♥ '+esc(String(d.likes))+'</span>':'')+'<a href="'+esc(d.url)+'" target="_blank" rel="noopener">open ↗</a></div><div class="tx">'+esc(d.text||'(no text)')+'</div></div>';
       }).join('')+(rows.length>5000?'<p class="more">Showing first 5000 of '+rows.length+'</p>':'');
     }
     q.addEventListener('input',render); sort.addEventListener('change',render); ft.addEventListener('change',render); render();
@@ -922,7 +1287,7 @@
     const data = items.map((i) => ({
       id: i.id, kind: i.kind, type: i.type, date: i.time, text: i.text,
       likes: i.likes || 0, rt: i.retweets || 0,
-      url: State.handle ? `https://x.com/${handle}/status/${i.id}` : `https://x.com/i/status/${i.id}`,
+      url: itemUrl(i),
     }));
     const blob = new Blob([buildArchiveHTML(handle, data)], { type: 'text/html' });
     const url = URL.createObjectURL(blob);
@@ -1013,31 +1378,45 @@
   function triageDeleteSelected() {
     const ids = [...State.triage.sel];
     if (!ids.length) { toast('Tick the posts you want gone first.', 'warn'); return; }
-    const byId = new Map(State.items.map((i) => [i.id, i]));
-    State._matchedItems = ids.map((id) => byId.get(id)).filter(Boolean);
-    State.queue = ids.slice();
-    if (confirm(`Delete ${ids.length} reviewed post(s)? This is permanent.`)) { switchView('clean'); runQueue(false); }
+    const byId = new Map(State.items.filter((i) => i.kind === 'tweet').map((i) => [i.id, i]));
+    const matched = ids.map((id) => byId.get(id)).filter(Boolean);
+    if (!matched.length) { toast('Selected posts are no longer in the pool — re-analyze first.', 'warn'); return; }
+    if (!confirm(`Delete ${matched.length} reviewed post(s)? This is permanent.`)) return;
+    State._matchedItems = matched;
+    State.queue = matched.map((i) => itemKey(i));
+    switchView('clean');
+    runQueue(false);
+  }
+
+  function lookupQueueItem(byKey, byId, entry) {
+    if (byKey.has(entry)) return byKey.get(entry);
+    if (byId.has(entry)) return byId.get(entry);
+    const sep = String(entry).indexOf(':');
+    if (sep > 0) return { kind: entry.slice(0, sep), id: entry.slice(sep + 1) };
+    return { kind: 'tweet', id: String(entry) };
   }
 
   // ===========================================================================
-  // QUEUE RUNNER — rate-limit aware, resumable
+  // QUEUE RUNNER — rate-limit aware, self-healing, resumable
   // ===========================================================================
   async function runQueue(resuming = false) {
+    if (State.status === 'running') return;
     if (!State.queue.length) { logLine('Queue is empty. Apply filters first.', 'warn'); return; }
     if (!getCookie('ct0')) { logLine('Not logged in to X in this tab. Log in and reload.', 'err'); return; }
 
     State.status = 'running';
     State.abort = false;
     if (!resuming) {
-      State.progress = { done: 0, failed: 0, total: State.queue.length, startedAt: nowSec() };
+      State.progress = { done: 0, failed: 0, skipped: 0, total: State.queue.length, startedAt: nowSec() };
     } else {
-      State.progress.total = State.progress.done + State.progress.failed + State.queue.length;
+      if (State.progress.skipped == null) State.progress.skipped = 0;
+      State.progress.total = State.progress.done + State.progress.failed + State.progress.skipped + State.queue.length;
       State.progress.startedAt = nowSec();
     }
     renderRun();
     persist();
 
-    // Resolve CURRENT query IDs: hosted adapter first, then X's bundle, then fallback.
+    // Resolve CURRENT query IDs: live bundle first, then hosted adapter, then fallbacks.
     logLine('Resolving X endpoints…');
     await ensureAdapter();
     await discoverQueryIds();
@@ -1047,13 +1426,26 @@
     logLine(`${tag('DeleteTweet')}, ${tag('DeleteRetweet')}, ${tag('UnfavoriteTweet')}`);
     logLine(`Starting deletion of ${fmt(State.queue.length)} item(s)…`, 'ok');
 
+    const byKey = new Map(State.items.map((i) => [itemKey(i), i]));
     const byId = new Map(State.items.map((i) => [i.id, i]));
-    const hadLikes = State.queue.some((id) => (byId.get(id) || {}).kind === 'like');
+    const hadLikes = State.queue.some((entry) => lookupQueueItem(byKey, byId, entry).kind === 'like');
     let consecFail = 0; // stop pretending — bail out if X rejects everything
     let lastErr = '';
-    if (State.progress.skipped == null) State.progress.skipped = 0;
-    const forceUnretweet = new Set(); // ids we'll retry as un-repost after a 183
+    let refreshedEndpoints = false;
+    const forceUnretweet = new Set(); // keys we'll retry as un-repost after a 183
     const triedUnretweet = new Set();
+
+    const removeItemFromState = (entry, item) => {
+      const k = itemKey(item);
+      State.items = State.items.filter((i) => itemKey(i) !== k);
+      byKey.delete(k);
+      byKey.delete(entry);
+      if (byId.get(item.id) === item) byId.delete(item.id);
+      if (State.triage && State.triage.results.length && item.kind === 'tweet') {
+        State.triage.results = State.triage.results.filter((r) => r.it.id !== item.id);
+        State.triage.sel.delete(item.id);
+      }
+    };
 
     while (State.queue.length && !State.abort) {
       // honour rate-limit pause
@@ -1061,34 +1453,52 @@
         State.status = 'paused';
         const wait = State.pauseUntil - nowSec();
         renderRun(`Rate limited by X — resuming in ${wait}s`);
-        await sleep(1000);
+        await abortableSleep(1000);
         continue;
       } else if (State.status === 'paused' && !State.abort) {
         State.status = 'running';
       }
 
-      const id = State.queue[0];
-      const item = byId.get(id) || { kind: 'tweet', id };
-      if (forceUnretweet.has(id)) item.action = 'unretweet';
+      const entry = State.queue[0];
+      const item = lookupQueueItem(byKey, byId, entry);
+      const key = itemKey(item);
+      if (forceUnretweet.has(key)) item.action = 'unretweet';
       const r = await deleteOne(item);
+
+      // Stale query ID (404 or PersistedQueryNotFound): self-heal by refreshing
+      // live bundles + hosted adapter and rotating to the next candidate ID.
+      if (r.state === 'stale') {
+        markQueryFailed(r.op, r.qid);
+        if (!refreshedEndpoints) {
+          refreshedEndpoints = true;
+          logLine(`Endpoint ${r.op} returned 404/stale (${r.qid}) — refreshing X bundles & adapter…`, 'warn');
+          await ensureAdapter(true);
+          await discoverQueryIds(true);
+        }
+        const bad = failedQueryIds.get(r.op);
+        const nextQid = queryCandidates(r.op).find((q) => !bad || !bad.has(q));
+        if (nextQid) {
+          logLine(`Retrying ${r.op} with alternate query ID ${nextQid}…`, 'warn');
+          continue; // retry same item with next candidate query ID
+        }
+      }
 
       // 183 = "not your status". Most often a repost we should un-repost instead.
       // Try that once; if it still won't go, it's genuinely not yours → skip it
       // softly (don't count as a failure, don't trip the stop-everything guard).
       if (r.state === 'notmine') {
-        if (item.kind !== 'like' && item.action !== 'unretweet' && !triedUnretweet.has(id)) {
-          triedUnretweet.add(id);
-          forceUnretweet.add(id);
-          continue; // retry same id as an un-repost
+        if (item.kind !== 'like' && item.action !== 'unretweet' && !triedUnretweet.has(key)) {
+          triedUnretweet.add(key);
+          forceUnretweet.add(key);
+          continue; // retry same item as an un-repost
         }
         State.queue.shift();
         State.progress.skipped++;
         consecFail = 0; // a skip is not a systemic failure
-        logLine(`Skipped ${id} — not your post, can't delete.`, 'warn');
-        State.items = State.items.filter((i) => i.id !== id);
-        byId.delete(id);
+        logLine(`Skipped ${item.id} — not your post, can't delete.`, 'warn');
+        removeItemFromState(entry, item);
         renderRun();
-        await sleep(120);
+        await abortableSleep(120);
         continue;
       }
 
@@ -1100,14 +1510,14 @@
       }
 
       if (r.state === 'neterr') {
-        logLine(`Network error on ${id} (${r.msg}) — retrying…`, 'warn');
-        await sleep(3000);
-        continue; // retry same id
+        logLine(`Network error on ${item.id} (${r.msg}) — retrying…`, 'warn');
+        await abortableSleep(3000);
+        continue; // retry same item
       }
 
       if (r.state === 'auth') {
-        logLine(`X rejected the request: ${r.msg}. Nothing deleted. Reload x.com (and confirm you're logged in), then resume.`, 'err');
-        toast('X rejected the request — see log. Nothing was deleted.', 'err');
+        logLine(`X rejected the request: ${r.msg}. Reload x.com (and confirm you're logged in), then resume.`, 'err');
+        toast('X rejected the request — see log.', 'err');
         pauseRun();
         break;
       }
@@ -1116,8 +1526,8 @@
         // VERIFIED removed (or confirmed already-gone by X) — only now count it
         State.queue.shift();
         State.progress.done++;
-        State.items = State.items.filter((i) => i.id !== id);
-        byId.delete(id);
+        recordDeletedKey(key);
+        removeItemFromState(entry, item);
         consecFail = 0;
       } else {
         // genuine failure — record the real reason, don't fake success
@@ -1125,7 +1535,7 @@
         State.progress.failed++;
         consecFail++;
         lastErr = r.msg || 'unknown';
-        logLine(`Failed ${id}: ${lastErr}`, 'err');
+        logLine(`Failed ${item.id}: ${lastErr}`, 'err');
         if (consecFail >= 5) {
           logLine(`Stopping — X rejected the last ${consecFail} deletions. Reason: ${lastErr}. Nothing further will be attempted.`, 'err');
           toast('Deletions are failing — stopped. See the log for the reason.', 'err');
@@ -1134,32 +1544,41 @@
         }
       }
 
-      if (State.progress.done % 10 === 0) persist();
+      if (State.progress.done > 0 && State.progress.done % 10 === 0) {
+        persist();
+        saveDeletedKeys();
+      }
       renderRun();
-      const jitter = Settings.delayMs * (0.75 + Math.random() * 0.5);
-      await sleep(jitter);
+      // Natural randomized delay (±40%) around configured base delay
+      const jitter = Settings.delayMs * (0.6 + Math.random() * 0.8);
+      await abortableSleep(jitter);
     }
 
+    saveDeletedKeys();
     const sk = State.progress.skipped || 0;
     if (State.abort) {
       State.status = 'paused';
-      logLine('Paused.', 'warn');
+      logLine('Paused. Your progress is saved — you can safely close or restart and press Resume later.', 'warn');
+      persist();
     } else if (State.progress.done === 0 && State.progress.failed > 0) {
       // Everything failed — do NOT report success. Surface the real reason.
       State.status = 'done';
       clearPersisted();
+      saveSettingsOnly();
       logLine(`Nothing was deleted — all ${fmt(State.progress.failed)} attempt(s) failed. Reason: ${lastErr || 'see errors above'}.`, 'err');
       toast('Nothing was deleted — X rejected every request. See the log.', 'err');
     } else if (State.progress.done === 0 && sk > 0) {
       // Everything was skipped as "not yours" — likely a stale/foreign queue.
       State.status = 'done';
       clearPersisted();
+      saveSettingsOnly();
       logLine(`Nothing deleted — skipped ${fmt(sk)} item(s) that aren’t yours. Re-scan your own profile and try again.`, 'warn');
       toast(`Skipped ${fmt(sk)} item(s) that aren’t yours — re-scan your profile.`, 'warn');
     } else {
       State.status = 'done';
       logLine(`Done! Deleted ${fmt(State.progress.done)}, failed ${fmt(State.progress.failed)}${sk ? `, skipped ${fmt(sk)}` : ''}.`, 'ok');
       clearPersisted();
+      saveSettingsOnly();
       if (State.progress.done > 0) {
         confetti();
         toast(`🎉 Deleted ${fmt(State.progress.done)} item(s). Your X is cleaner.`, 'ok');
@@ -1167,7 +1586,7 @@
       }
       if (hadLikes) logLine('Note: your unlikes are applied immediately, but X\'s Likes page is cached and may keep showing them for a while — that\'s X, not a failure.', 'warn');
     }
-    persist();
+    renderPool();
     renderRun();
   }
 
@@ -1176,7 +1595,7 @@
     State.abort = true;
     State.status = 'idle';
     State.queue = [];
-    State.progress = { done: 0, failed: 0, total: 0, startedAt: 0 };
+    State.progress = { done: 0, failed: 0, skipped: 0, total: 0, startedAt: 0 };
     clearPersisted();
     renderRun();
   }
@@ -1224,15 +1643,25 @@
     saveSettingsOnly();
     syncSettingsToUI();
     toast(`Preset: ${p.label}`);
-    // make sure we have content to act on
-    if (!State.items.length) {
-      if (p.needsLikes && !/\/likes\/?$/.test(location.pathname)) {
-        toast('Open your Likes page, then I’ll scan it.', 'warn');
+    const hasLikes = State.items.some((i) => i.kind === 'like');
+    const hasTweets = State.items.some((i) => i.kind === 'tweet');
+    const onLikes = /\/likes\/?$/i.test(location.pathname);
+    // Make sure the pool actually has the kind of content this preset targets.
+    if (p.needsLikes && !hasLikes) {
+      if (!onLikes) {
+        toast('Open your Likes page (x.com/you/likes), then I’ll scan it.', 'warn');
         scrollToSection('sec-source');
         return;
       }
-      if (isOwnProfilePage()) { await liveScan(); }
-      else { toast('Open your profile (or import your archive), then Scan.', 'warn'); scrollToSection('sec-source'); return; }
+      await liveScan();
+    } else if (!p.needsLikes && !hasTweets) {
+      if (isOwnProfilePage() && !onLikes) {
+        await liveScan();
+      } else {
+        toast('Open your profile (or import your archive), then Scan.', 'warn');
+        scrollToSection('sec-source');
+        return;
+      }
     }
     applyFilters();
     scrollToSection('sec-preview');
@@ -1242,7 +1671,7 @@
   // AUTO-CLEAN — set a rule once, XtraClean enforces it on a schedule
   // ===========================================================================
   function isOwnProfilePage() {
-    const h = (State.handle || detectHandle() || '').toLowerCase();
+    const h = (detectHandle() || State.handle || '').toLowerCase();
     if (!h) return false;
     const p = location.pathname.toLowerCase().replace(/\/$/, '');
     return p === '/' + h || p === '/' + h + '/with_replies' || p === '/' + h + '/likes';
@@ -1268,26 +1697,32 @@
   }
 
   async function runAutoClean({ silent = true, navigate = false } = {}) {
-    if (State.status === 'running') return; // never clobber a manual job
-    State.handle = State.handle || detectHandle();
+    if (State.status === 'running' || State.status === 'scanning') return; // never clobber an active job
+    State.handle = detectHandle() || State.handle;
     if (!isOwnProfilePage()) {
       if (navigate && State.handle) {
         sessionStorage.setItem('xc_autorun', '1');
         location.assign(`https://${location.host}/${State.handle}/with_replies`);
         return;
       }
-      try { chrome.storage.local.set({ xtraclean_autoclean_pending: true }); } catch (e) {}
+      try {
+        const p = chrome.storage.local.set({ xtraclean_autoclean_pending: true });
+        if (p && p.catch) p.catch(() => {});
+      } catch (e) {}
       toast('Auto-Clean is ready — open your profile to let it sweep.', 'warn');
       return;
     }
-    toast('Auto-Clean: scanning your profile…');
-    await liveScan();
+    toast('Auto-Clean: scanning this page…');
+    await liveScan({ silent: true });
     const matched = State.items.filter(buildMatcher(autoCleanCfg()));
     State._matchedItems = matched;
-    State.queue = matched.map((i) => i.id);
+    State.queue = matched.map((i) => itemKey(i));
     Settings.lastAutoRun = nowSec();
     saveSettingsOnly();
-    try { chrome.storage.local.remove('xtraclean_autoclean_pending'); } catch (e) {}
+    try {
+      const p = chrome.storage.local.remove('xtraclean_autoclean_pending');
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
     renderAutoClean();
     if (!matched.length) { toast('Auto-Clean: nothing old to remove ✨', 'ok'); return; }
     toast(`Auto-Clean: removing ${matched.length} old item(s)…`);
@@ -1298,27 +1733,51 @@
   // DM RUNNER
   // ===========================================================================
   async function dmDeleteSelected() {
+    if (State.status === 'running') { toast('Another job is already running.', 'warn'); return; }
     const ids = [...(State.dmSelected || [])];
     if (!ids.length) { toast('Select at least one conversation.', 'warn'); return; }
     if (!confirm(`Delete ${ids.length} conversation(s) from your inbox?\n\nThis removes them for you and cannot be undone.`)) return;
     State.abort = false;
     State.status = 'running';
-    let done = 0, failed = 0;
-    for (const id of ids) {
-      if (State.abort) break;
-      try {
-        const res = await DM.deleteConversation(id);
-        if (res.ok || res.status === 404) { done++; State.dmConvs = State.dmConvs.filter((c) => c.id !== id); State.dmSelected.delete(id); }
-        else if (res.status === 429) { toast('Rate limited — pausing 60s…', 'warn'); await sleep(60000); continue; }
-        else { failed++; }
-      } catch (e) { failed++; }
+    let done = 0, failed = 0, consecFail = 0;
+    try {
+      for (let i = 0; i < ids.length; i++) {
+        if (State.abort) break;
+        const id = ids[i];
+        try {
+          const res = await DM.deleteConversation(id);
+          if (res.ok || res.status === 404) {
+            done++; consecFail = 0;
+            State.dmConvs = State.dmConvs.filter((c) => c.id !== id);
+            State.dmSelected.delete(id);
+            renderDM();
+            if (done % 5 === 0 || done === ids.length) toast(`Deleted ${done}/${ids.length} conversation(s)…`, 'ok');
+          } else if (res.status === 429) {
+            const waitSec = clamp(rateReset(res) - nowSec(), 15, 900);
+            toast(`Rate limited — pausing ${waitSec}s…`, 'warn');
+            await abortableSleep(waitSec * 1000);
+            i--; // retry this same conversation after rate-limit pause
+            continue;
+          } else if (res.status === 401 || res.status === 403) {
+            failed++;
+            toast(`X rejected DM delete (HTTP ${res.status}). Reload X and try again.`, 'err');
+            break;
+          } else {
+            failed++; consecFail++;
+            if (consecFail >= 5) { toast(`Stopping DM delete — X returned HTTP ${res.status} repeatedly.`, 'err'); break; }
+          }
+        } catch (e) {
+          failed++; consecFail++;
+          if (e.message === 'NO_AUTH') { toast('Log in to X first.', 'err'); break; }
+          if (consecFail >= 5) { toast(`Stopping DM delete — network errors (${e.message}).`, 'err'); break; }
+        }
+        await abortableSleep(600);
+      }
+    } finally {
+      State.status = 'idle';
       renderDM();
-      toast(`Deleted ${done} conversation(s)…`, 'ok');
-      await sleep(600);
     }
-    State.status = 'idle';
-    renderDM();
-    toast(`Done — deleted ${done}, failed ${failed}.`, done ? 'ok' : 'warn');
+    toast(`Done — deleted ${done}, failed ${failed}.`, done ? 'ok' : (failed ? 'err' : 'warn'));
     if (done) { confetti(); notify('DMs cleared', `Deleted ${done} conversation(s).`); }
   }
 
@@ -1802,7 +2261,11 @@
 
     $('#scanBtn', root).onclick = () => liveScan();
     $('#stopScanBtn', root).onclick = () => { State.abort = true; };
-    $('#fileInput', root).onchange = (e) => importArchiveFiles([...e.target.files]);
+    $('#fileInput', root).onchange = async (e) => {
+      const files = [...(e.target.files || [])];
+      if (files.length) await importArchiveFiles(files);
+      e.target.value = '';
+    };
 
     // type chips
     root.querySelectorAll('#typeChips .chip').forEach((c) => {
@@ -1830,9 +2293,14 @@
     bind('protectPinned', 'protectPinned', 'change');
     bind('protectIds', 'protectIds');
 
+    const formatDelay = (ms) => {
+      const lo = ((ms * 0.6) / 1000).toFixed(1);
+      const hi = ((ms * 1.4) / 1000).toFixed(1);
+      return `${(ms / 1000).toFixed(1)}s (random ${lo}–${hi}s)`;
+    };
     $('#delay', root).addEventListener('input', (e) => {
       Settings.delayMs = parseInt(e.target.value, 10);
-      $('#delayVal', root).textContent = (Settings.delayMs / 1000).toFixed(1) + 's';
+      $('#delayVal', root).textContent = formatDelay(Settings.delayMs);
       saveSettingsOnly();
     });
 
@@ -1857,7 +2325,9 @@
       if (State.status === 'paused' && State.queue.length) { State.pauseUntil = 0; runQueue(true); }
       else pauseRun();
     };
-    $('#stopBtn', root).onclick = () => { if (confirm('Stop and clear this deletion job?')) stopRun(); };
+    $('#stopBtn', root).onclick = () => {
+      if (confirm('Stop and permanently clear this deletion job?\n\nTip: Use Pause instead if you want to close Chrome or restart your PC and resume later.')) stopRun();
+    };
 
     // tabs
     root.querySelectorAll('#tabs button').forEach((b) => { b.onclick = () => switchView(b.dataset.view); });
@@ -1890,7 +2360,11 @@
         renderDM();
         toast(`Found ${State.dmConvs.length} conversation(s).`, 'ok');
       } catch (e) {
-        toast(e.message === 'NO_AUTH' ? 'Log in to X first.' : 'Inbox scan failed (' + e.message + ').', 'err');
+        const msg =
+          e.message === 'NO_AUTH' ? 'Log in to X first.' :
+          /DM_HTTP_(403|404)/.test(e.message) ? `Inbox scan blocked by X (${e.message}) — X may have disabled legacy DM access for this account.` :
+          'Inbox scan failed (' + e.message + ').';
+        toast(msg, 'err');
       }
     };
     $('#dmStopBtn', root).onclick = () => { State.abort = true; };
@@ -1957,7 +2431,7 @@
     set('keepAbove', Settings.keepAboveLikes); set('mediaFilter', Settings.mediaFilter);
     set('protectPinned', Settings.protectPinned); set('protectIds', Settings.protectIds);
     set('delay', Settings.delayMs);
-    $('#delayVal', root).textContent = (Settings.delayMs / 1000).toFixed(1) + 's';
+    $('#delayVal', root).textContent = `${(Settings.delayMs / 1000).toFixed(1)}s (random ${((Settings.delayMs * 0.6) / 1000).toFixed(1)}–${((Settings.delayMs * 1.4) / 1000).toFixed(1)}s)`;
     root.querySelectorAll('#typeChips .chip').forEach((c) => {
       if (c.dataset.type) c.classList.toggle('on', !!Settings.types[c.dataset.type]);
       if (c.dataset.kind === 'like') c.classList.toggle('on', Settings.deleteLikes);
@@ -1970,9 +2444,32 @@
   function renderPool() {
     if (!root) return;
     const el = $('#poolLine', root);
-    if (el) el.innerHTML = State.items.length
-      ? `Pool: <b style="color:#e6edf3">${fmt(State.items.length)}</b> item(s) collected.`
-      : '';
+    if (!el) return;
+    const bits = [];
+    if (State.items.length) {
+      bits.push(`Pool: <b style="color:#e6edf3">${fmt(State.items.length)}</b> item(s) collected. <a href="#" class="link" id="clearPool">Clear</a>`);
+    }
+    if (State.deletedKeys.size) {
+      bits.push(`<span style="color:#7e8aa0">${fmt(State.deletedKeys.size)} previously deleted remembered</span> <a href="#" class="link" id="clearHist">Reset</a>`);
+    }
+    el.innerHTML = bits.join(' · ');
+    const cp = el.querySelector('#clearPool');
+    if (cp) cp.onclick = (e) => {
+      e.preventDefault();
+      if (State.status === 'running' || State.status === 'scanning') return;
+      if (State.status === 'paused') { State.status = 'idle'; clearPersisted(); }
+      State.items = []; State._matchedItems = []; State.queue = [];
+      renderPool(); renderPreview([]); renderRun();
+    };
+    const ch = el.querySelector('#clearHist');
+    if (ch) ch.onclick = (e) => {
+      e.preventDefault();
+      if (confirm(`Forget ${fmt(State.deletedKeys.size)} remembered deleted ID(s)? Re-imported archives will include them again.`)) {
+        clearDeletedKeys();
+        renderPool();
+        toast('Cleared remembered deleted history.', 'ok');
+      }
+    };
   }
   function renderPreview(matched) {
     if (!root) return;
@@ -1989,8 +2486,9 @@
   function renderRun(msg) {
     if (!root) return;
     const p = State.progress;
-    const totalForBar = p.total || (p.done + State.queue.length) || 1;
-    const pct = clamp(((p.done + p.failed) / totalForBar) * 100, 0, 100);
+    const processed = p.done + p.failed + (p.skipped || 0);
+    const totalForBar = p.total || (processed + State.queue.length) || 1;
+    const pct = clamp((processed / totalForBar) * 100, 0, 100);
     $('#bar', root).style.width = pct + '%';
     $('#sDone', root).textContent = fmt(p.done);
     $('#sLeft', root).textContent = fmt(State.queue.length);
@@ -2124,8 +2622,8 @@
     $('.panel', root).classList.toggle('hidden', !panelOpen);
     if (panelOpen) {
       markFabSeen();
-      State.handle = detectHandle();
-      $('#acct', root).innerHTML = State.handle ? `@${State.handle}` : 'No profile detected — open your profile';
+      State.handle = detectHandle() || State.handle;
+      $('#acct', root).textContent = State.handle ? `@${State.handle}` : 'No profile detected — open your profile';
     }
   }
   function openPanel() { if (!panelOpen) togglePanel(); }
@@ -2133,24 +2631,43 @@
   function markFabSeen() {
     dismissCoach();
     const fab = $('.fab', root); if (fab) fab.classList.add('seen'); // stop the pulse
-    try { chrome.storage.local.set({ xc_fab_seen: true }); } catch (e) {}
+    try { const p = chrome.storage.local.set({ xc_fab_seen: true }); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
+
+  async function maybeRunAutoClean() {
+    if (State.status === 'running' || State.status === 'scanning') return;
+    if (!isOwnProfilePage()) return;
+    const flagged = sessionStorage.getItem('xc_autorun');
+    if (flagged) {
+      sessionStorage.removeItem('xc_autorun');
+      runAutoClean({ silent: true });
+      return;
+    }
+    let pending = false;
+    try {
+      const d = await chrome.storage.local.get('xtraclean_autoclean_pending');
+      pending = !!d.xtraclean_autoclean_pending;
+    } catch (e) {}
+    if (Settings.autoClean.enabled && (pending || autoCleanDue())) {
+      runAutoClean({ silent: true });
+    }
   }
 
   // ===========================================================================
   // BOOT
   // ===========================================================================
   async function boot() {
+    State.handle = detectHandle();
+    State.dmConvs = [];
+    State.dmSelected = new Set();
+    State.triage = { results: [], sel: new Set(), threshold: 40 };
+    State.footprint = {};
     try {
       buildUI();
     } catch (e) {
       console.error('[XtraClean] Failed to build UI:', e);
       return;
     }
-    State.handle = detectHandle();
-    State.dmConvs = [];
-    State.dmSelected = new Set();
-    State.triage = { results: [], sel: new Set(), threshold: 40 };
-    State.footprint = {};
     // light up the AI badge if Chrome's on-device model is present
     getAIModel().then((lm) => {
       if (lm && root) { const b = $('#aiBadge', root); if (b) { b.textContent = 'AI ready'; const p = $('.panel', root); if (p) p.classList.add('ai-on'); } }
@@ -2158,6 +2675,7 @@
     let resumable = false;
     try { resumable = await loadPersisted(); } catch (e) { console.warn('[XtraClean] loadPersisted failed:', e); }
     syncSettingsToUI();
+    renderPool();
     if (resumable) {
       togglePanel();
       logLine(`Resumable job found: ${fmt(State.queue.length)} item(s) left. Press Resume.`, 'warn');
@@ -2186,15 +2704,21 @@
       else if (!panelOpen) { const c = $('.coach', root); if (c) { c.classList.remove('hidden'); setTimeout(dismissCoach, 9000); } }
     } catch (e) {}
 
-    // Auto-Clean: run a sweep if a rule is enabled, due, and we're on the profile.
-    setTimeout(async () => {
-      if (State.status === 'running') return;
-      const flagged = sessionStorage.getItem('xc_autorun');
-      if (flagged) { sessionStorage.removeItem('xc_autorun'); if (isOwnProfilePage()) { runAutoClean({ silent: true }); return; } }
-      if (Settings.autoClean.enabled && autoCleanDue() && isOwnProfilePage()) {
-        runAutoClean({ silent: true });
+    // Auto-Clean: check after initial load AND whenever X's SPA navigates to your profile.
+    setTimeout(maybeRunAutoClean, 3500);
+    let lastPath = location.pathname;
+    const onNav = () => {
+      if (location.pathname === lastPath) return;
+      lastPath = location.pathname;
+      const h = detectHandle();
+      if (h) {
+        State.handle = h;
+        if (panelOpen && root) { const a = $('#acct', root); if (a) a.textContent = `@${h}`; }
       }
-    }, 3500);
+      setTimeout(maybeRunAutoClean, 2500);
+    };
+    window.addEventListener('popstate', onNav);
+    setInterval(onNav, 2000);
   }
   boot().catch((e) => console.error('[XtraClean] boot error:', e));
 })();
