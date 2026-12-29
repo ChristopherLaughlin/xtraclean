@@ -105,7 +105,7 @@ function loadExtension(overrides = {}) {
   contentCode = contentCode.replace(
     "boot().catch((e) => console.error('[XtraClean] boot error:', e));",
     `globalThis.__XC = {
-      VERSION, api, detectHandle, isOwnProfilePage, pageContext, scrapeArticle, liveScan,
+      VERSION, api, topLevelPosts, snowflakeToIso, POST_SELECTOR, detectHandle, isOwnProfilePage, pageContext, scrapeArticle, liveScan,
       importArchiveFiles, applyFilters, protectSingleItem, runQueue, pauseRun, stopRun, clearBookmarks, wipeUsers,
       dmScanAll, dmDeleteSelected, filteredDmConvs, startGoal, goToStep, triageDeleteSelected, runTriage, runDiagnostics,
       loadPersisted, persist, clearPersisted, compactItemsForStorage,
@@ -584,6 +584,92 @@ async function main() {
     assert(!xc.State.items.some((i) => i.id === '5'));
   });
 
+  // --- v3.1.1: X current frontend (new DOM) + old DOM fixtures ---
+  const fakeEl = (map, extra = {}) => ({
+    textContent: '',
+    querySelector: (sel) => map[sel] || null,
+    querySelectorAll: () => [],
+    ...extra,
+  });
+  const newDomPost = (id, { social = null, pinned = false } = {}) => fakeEl({
+    '[id$="-time"]': { getAttribute: () => `/alice/status/${id}` },
+    '[id$="-text"]': { textContent: 'hello new dom' },
+    ...(social ? { '[id$="-social"]': { textContent: social } } : {}),
+    ...(pinned ? { '[data-icon="icon-pin-fill"]': {} } : {}),
+  });
+
+  await test('v3.1.1 new DOM: snowflake time, text/repost/pinned fallbacks', async () => {
+    const { xc } = loadExtension();
+    const id = '1750000000000000000';
+    const expected = new Date(Number((BigInt(id) >> 22n) + 1288834974657n)).toISOString();
+    assert.strictEqual(xc.snowflakeToIso(id), expected);
+    const post = xc.scrapeArticle(newDomPost(id), 'tweet', 'alice');
+    assert.strictEqual(post.id, id);
+    assert.strictEqual(post.time, expected);
+    assert.strictEqual(post.text, 'hello new dom');
+    assert.strictEqual(post.type, 'post');
+    const rp = xc.scrapeArticle(newDomPost(id, { social: 'Alice reposted' }), 'tweet', 'alice');
+    assert.strictEqual(rp.type, 'repost');
+    const pin = xc.scrapeArticle(newDomPost(id, { pinned: true }), 'tweet', 'alice');
+    assert.strictEqual(pin.pinned, true);
+  });
+
+  await test('v3.1.1 old DOM still scrapes with time[datetime]', async () => {
+    const { xc } = loadExtension();
+    const a = fakeEl({
+      'time[datetime]': { getAttribute: () => '2024-01-01T00:00:00Z', closest: () => ({ getAttribute: () => '/alice/status/42' }) },
+      '[data-testid="tweetText"]': { textContent: 'old dom' },
+    });
+    const post = xc.scrapeArticle(a, 'tweet', 'alice');
+    assert.strictEqual(post.time, '2024-01-01T00:00:00Z');
+    assert.strictEqual(post.text, 'old dom');
+  });
+
+  await test('v3.1.1 topLevelPosts skips nested matches (no double counting)', async () => {
+    const { xc } = loadExtension();
+    const wrapper = { parentElement: null };
+    const inner = { parentElement: wrapper };
+    const other = { parentElement: null };
+    const out = xc.topLevelPosts([wrapper, inner, other]);
+    assert.deepStrictEqual(out, [wrapper, other]);
+    const viaClosest = { parentElement: { closest: () => ({}) } };
+    assert.strictEqual(xc.topLevelPosts([viaClosest]).length, 0);
+    assert(xc.POST_SELECTOR.includes('div[role="article"]'));
+  });
+
+  await test('v3.1.1 pageContext handles /i/history/likes, /all, /likes, /with_replies', async () => {
+    const ctxFor = (pathname) => {
+      const { xc } = loadExtension({
+        location: { host: 'x.com', pathname, assign: () => {} },
+        document: {
+          cookie: 'ct0=abc',
+          querySelector: (sel) => sel === 'a[data-testid="AppTabBar_Profile_Link"]' ? { getAttribute: () => '/alice' } : null,
+          querySelectorAll: () => [],
+        },
+      });
+      return xc.pageContext();
+    };
+    assert.strictEqual(ctxFor('/i/history/likes').page, 'likes');
+    assert.strictEqual(ctxFor('/alice/all').page, 'posts');
+    assert.strictEqual(ctxFor('/alice/likes').page, 'likes');
+    assert.strictEqual(ctxFor('/alice/with_replies').page, 'replies');
+    assert.strictEqual(ctxFor('/alice/all').own, true);
+  });
+
+  await test('v3.1.1 startGoal(unlikeAll) navigates straight to /i/history/likes', async () => {
+    let navigatedTo = null;
+    const { xc } = loadExtension({
+      location: { host: 'x.com', pathname: '/home', assign: (u) => { navigatedTo = u; } },
+      document: {
+        cookie: 'ct0=abc',
+        querySelector: (sel) => sel === 'a[data-testid="AppTabBar_Profile_Link"]' ? { getAttribute: () => '/alice' } : null,
+        querySelectorAll: () => [],
+      },
+    });
+    await xc.startGoal('unlikeAll');
+    assert.strictEqual(navigatedTo, 'https://x.com/i/history/likes');
+  });
+
   await test('Dry-run mode simulates full queue with ZERO network requests and leaves deletedKeys untouched', async () => {
     const { xc, fetchCalls } = loadExtension();
     xc.Settings.dryRun = true;
@@ -1047,7 +1133,7 @@ async function main() {
         createTextNode: (t) => ({ text: t }),
       },
       chrome: {
-        runtime: { getManifest: () => ({ version: '3.1.0' }), lastError: null },
+        runtime: { getManifest: () => ({ version: '3.1.1' }), lastError: null },
         storage: {
           local: {
             get: (_keys, cb) => cb({

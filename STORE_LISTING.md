@@ -54,7 +54,7 @@ XtraClean has one purpose: to let a user privately bulk-delete and back up their
 ---
 
 ## Assets checklist
-- [x] Extension zip built via `bash build.sh` (`dist/xtraclean-v3.1.0.zip`)
+- [x] Extension zip built via `bash build.sh` (`dist/xtraclean-v3.1.1.zip`)
 - [x] Store icon 128×128 (`icons/icon128.png`)
 - [x] Screenshots 1280×800 (`docs/shots/screenshot-*.png`)
 - [x] Small promo tile 440×280 (`docs/shots/promo-tile-440x280.png`)

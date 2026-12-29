@@ -103,6 +103,14 @@ bash build.sh
 - If X changes its web endpoints, XtraClean automatically discovers fresh operation IDs from X's loaded `abs.twimg.com` scripts (see `src/core/xapi.js` for bundled fallbacks).
 - This is an independent tool, not affiliated with or endorsed by X Corp.
 
+## Changelog
+
+### v3.1.1
+- Fixed live scan collecting 0 items on X's current frontend (`div[role="article"]` posts; time derived from the post ID, text/repost/pinned fallbacks). Thanks to @LocalITPro for the report and analysis (#12).
+- Fixed Remove Likes looping: Likes now open at `/i/history/likes`.
+- `/<handle>/all` is recognised as your Posts page.
+- Long timelines are no longer cut off (no scroll cap; scan waits ~40 scrolls × 1.5 s before concluding it hit the end). The scan log now reports collected count, scrolls and stop reason.
+
 ## License
 
 MIT — free to use, modify, and share.

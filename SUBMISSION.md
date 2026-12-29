@@ -4,7 +4,7 @@ Everything that can be prepared ahead of time is done and lives in this repo.
 The remaining steps require your Google account / Developer Dashboard access, so only you can perform them.
 
 ## Assets (ready)
-- **Extension package:** Run `bash build.sh` → generates `dist/xtraclean-v3.1.0.zip` (with automatic CWS manifest preflight checks) ← upload this
+- **Extension package:** Run `bash build.sh` → generates `dist/xtraclean-v3.1.1.zip` (with automatic CWS manifest preflight checks) ← upload this
 - **Store icon (128×128):** `icons/icon128.png`
 - **Screenshots (1280×800):**
   - `docs/shots/screenshot-clean.png` (Guided 3-Step Clean flow)
@@ -19,7 +19,7 @@ The remaining steps require your Google account / Developer Dashboard access, so
 ## Steps only you can do
 1. **Verify Privacy Policy URL** is live at `https://christopherlaughlin.github.io/xtraclean/privacy.html` (GitHub Pages deploys from `/docs`).
 2. **Register / sign in** at https://chrome.google.com/webstore/devconsole (one-time $5 developer fee if new).
-3. **Add new item** → upload `dist/xtraclean-v3.1.0.zip`.
+3. **Add new item** → upload `dist/xtraclean-v3.1.1.zip`.
 4. **Fill the listing** using `STORE_LISTING.md` (name, 123-char summary, description, category). Upload the 5 screenshots + promo tile + 128×128 icon.
 5. **Privacy tab** → paste `https://christopherlaughlin.github.io/xtraclean/privacy.html`, set the single-purpose text, add each permission justification (`storage`, `alarms`, `notifications`, `x.com`, `twitter.com`, `abs.twimg.com`), and complete the data-use disclosures (answer: does NOT collect user data). Certify policy compliance.
 6. **Submit for review.** Expect a few days; the justifications in `STORE_LISTING.md` cover the standard reviewer questions.
