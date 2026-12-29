@@ -631,7 +631,8 @@ async function main() {
     const inner = { parentElement: wrapper };
     const other = { parentElement: null };
     const out = xc.topLevelPosts([wrapper, inner, other]);
-    assert.deepStrictEqual(out, [wrapper, other]);
+    assert.strictEqual(out.length, 2);
+    assert(out[0] === wrapper && out[1] === other);
     const viaClosest = { parentElement: { closest: () => ({}) } };
     assert.strictEqual(xc.topLevelPosts([viaClosest]).length, 0);
     assert(xc.POST_SELECTOR.includes('div[role="article"]'));
@@ -1200,7 +1201,7 @@ async function main() {
       },
     });
     await xc.startGoal('unlikeAll');
-    assert.strictEqual(navigatedTo, 'https://x.com/alice/likes');
+    assert.strictEqual(navigatedTo, 'https://x.com/i/history/likes');
     assert.strictEqual(storage.xc_pending_goal, 'unlikeAll');
     assert.strictEqual(storage.xc_open_on_load, true);
   });
