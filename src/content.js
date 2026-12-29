@@ -1,5 +1,5 @@
 /* ============================================================================
- * XtraClean v3.1.0 — Guided, effortless, 100% local X / Twitter cleaner.
+ * XtraClean v3.1.1— Guided, effortless, 100% local X / Twitter cleaner.
  *
  * Designed for complete first-time clarity:
  *   Step ① Pick a plain-English goal (auto-navigates & scans for you)
@@ -12,7 +12,7 @@
   'use strict';
   if (window.__xtracleanLoaded) return;
   window.__xtracleanLoaded = true;
-  const VERSION = '3.1.0';
+  const VERSION = '3.1.1';
   console.log('%c[XtraClean] v' + VERSION + ' content script loaded on ' + location.host, 'color:#2dd4bf');
 
   const MODS = globalThis.__XCModules || {};
@@ -93,9 +93,9 @@
   function pageContext() {
     const h = (detectHandle() || State.handle || '').toLowerCase();
     const p = location.pathname.toLowerCase().replace(/\/$/, '');
-    if (h && p === '/' + h) return { own: true, page: 'posts', label: `@${h} · Posts` };
+    if (h && (p === '/' + h || p === '/' + h + '/all')) return { own: true, page: 'posts', label: `@${h} · Posts` };
     if (h && p === '/' + h + '/with_replies') return { own: true, page: 'replies', label: `@${h} · Posts & Replies` };
-    if (h && p === '/' + h + '/likes') return { own: true, page: 'likes', label: `@${h} · Likes` };
+    if (h && (p === '/' + h + '/likes' || p === '/i/history/likes')) return { own: true, page: 'likes', label: `@${h} · Likes` };
     return { own: false, page: 'other', label: location.pathname === '/home' ? 'Home feed' : location.pathname || '/' };
   }
 
@@ -109,7 +109,7 @@
       toast('Sign in to X first so I can find your profile.', 'warn');
       return false;
     }
-    const path = target === 'likes' ? `/${h}/likes` : target === 'replies' ? `/${h}/with_replies` : `/${h}`;
+    const path = target === 'likes' ? '/i/history/likes' : target === 'replies' ? `/${h}/with_replies` : `/${h}`;
     if (location.pathname.toLowerCase().replace(/\/$/, '') === path.toLowerCase()) return false;
     try {
       const payload = { xc_open_on_load: true };
@@ -398,6 +398,7 @@
   const PINNED_LOCALIZED_RE = /\b(pinned|fijad[oa]|épinglé|angeheftet|fixad[oa]|fissat[oa]|vastgezet|przypięt|sabitlen|مُثبّت)\b|固定|고정|Закреп/i;
 
   function detectPinned(article, socialEl, social, hasUnretweetBtn) {
+    if (article.querySelector('[data-icon="icon-pin-fill"]')) return true;
     if (PINNED_LOCALIZED_RE.test(social)) return true;
     if (socialEl && !hasUnretweetBtn) {
       // Fallback: inspect pin icon SVG path near socialContext on non-English UIs.
@@ -408,21 +409,48 @@
     return false;
   }
 
+  // X's current frontend wraps posts in <div role="article"> around an inner
+  // <article role="none">; older builds use <article data-testid="tweet">.
+  const POST_SELECTOR = 'article[data-testid="tweet"], article[role="article"], div[role="article"]';
+
+  // Drops nodes nested inside another matched node so one post is never counted twice.
+  function topLevelPosts(nodes) {
+    const list = Array.from(nodes || []);
+    const set = new Set(list);
+    return list.filter((n) => {
+      for (let up = n && n.parentElement; up; up = up.parentElement) {
+        if (set.has(up)) return false;
+      }
+      const par = n && n.parentElement;
+      return !(par && par.closest && par.closest(POST_SELECTOR));
+    });
+  }
+
+  function snowflakeToIso(id) {
+    try {
+      return new Date(Number((BigInt(id) >> 22n) + 1288834974657n)).toISOString();
+    } catch (e) { return null; }
+  }
+
   function scrapeArticle(article, kind, me = '') {
     const timeEl = article.querySelector('time[datetime]');
     let id = null;
-    const time = timeEl?.getAttribute('datetime') || null;
-    const link = timeEl?.closest('a[href*="/status/"]') || article.querySelector('a[href*="/status/"]');
+    let time = timeEl?.getAttribute('datetime') || null;
+    const link =
+      article.querySelector('[id$="-time"]') ||
+      timeEl?.closest('a[href*="/status/"]') ||
+      article.querySelector('a[href*="/status/"]');
     let author = null;
     if (link) {
       const m = (link.getAttribute('href') || '').match(/(?:^|(?:x|twitter)\.com)\/([^/]+)\/status\/(\d+)/);
       if (m) { author = m[1]; id = m[2]; }
     }
     if (!id) return null;
+    if (!time) time = snowflakeToIso(id);
 
-    const textEl = article.querySelector('[data-testid="tweetText"]');
+    const textEl = article.querySelector('[data-testid="tweetText"]') || article.querySelector('[id$="-text"]');
     const text = textEl ? textEl.textContent : '';
-    const socialEl = article.querySelector('[data-testid="socialContext"]');
+    const socialEl = article.querySelector('[data-testid="socialContext"]') || article.querySelector('[id$="-social"]');
     const social = socialEl ? socialEl.textContent : '';
     const hasUnretweetBtn = !!article.querySelector('[data-testid="unretweet"]');
     const pinned = detectPinned(article, socialEl, social, hasUnretweetBtn);
@@ -470,7 +498,7 @@
     State.status = 'scanning';
     State.abort = false;
     State.handle = detectHandle() || State.handle;
-    const onLikes = /\/likes\/?$/i.test(location.pathname);
+    const onLikes = /\/likes\/?$/i.test(location.pathname) || /^\/i\/history\/likes\/?$/i.test(location.pathname);
     const kind = onLikes ? 'like' : 'tweet';
     renderScanningBanner(true, onLikes ? 'Collecting your Likes…' : 'Collecting your posts & replies…');
 
@@ -506,23 +534,24 @@
           for (const m of muts) {
             for (const n of m.addedNodes) {
               if (!n || n.nodeType !== 1) continue;
-              if (n.matches && n.matches('article[data-testid="tweet"], article[role="article"]')) batch.push(n);
-              else if (n.querySelectorAll) batch.push(...n.querySelectorAll('article[data-testid="tweet"], article[role="article"]'));
+              if (n.matches && n.matches(POST_SELECTOR)) batch.push(n);
+              else if (n.querySelectorAll) batch.push(...n.querySelectorAll(POST_SELECTOR));
             }
           }
-          if (batch.length) harvest(batch);
+          if (batch.length) harvest(topLevelPosts(batch));
         });
         observer.observe(target, { childList: true, subtree: true });
       }
     } catch (e) {}
 
     let stagnant = 0, spinnerWaits = 0, iterations = 0;
-    const maxStagnant = 10;
+    const maxStagnant = 40;
+    let stopReason = 'reached end of timeline';
     let prevSeen = seen.size;
 
     try {
       while (!State.abort) {
-        harvest(document.querySelectorAll('article[data-testid="tweet"], article[role="article"]'));
+        harvest(topLevelPosts(document.querySelectorAll(POST_SELECTOR)));
         State.items = [...seen.values()];
         renderPool();
         renderScanningBanner(true, `${onLikes ? 'Collecting your Likes' : 'Collecting your posts & replies'}… ${fmt(State.items.length)} found`);
@@ -540,10 +569,10 @@
           spinnerWaits = 0;
         }
         if (stagnant >= maxStagnant) break;
-        if (Settings.maxScroll && State.items.length >= Settings.maxScroll) break;
+        if (Settings.maxScroll && State.items.length >= Settings.maxScroll) { stopReason = 'item limit reached'; break; }
         window.scrollBy(0, window.innerHeight * 0.9);
         iterations++;
-        await abortableSleep(850);
+        await abortableSleep(1500);
         if (iterations % 6 === 0 && !State.abort) { window.scrollBy(0, -60); await abortableSleep(220); }
       }
       window.scrollTo(0, 0);
@@ -557,7 +586,9 @@
     if (seen.size > startCount) {
       resetBackupCardUI();
     }
-    logLine(`Scan complete — ${fmt(State.items.length)} item(s) collected${skipped ? ` (skipped ${fmt(skipped)} not yours)` : ''}.`, 'ok');
+    if (State.abort) stopReason = 'cancelled';
+    State.lastScan = { collected: State.items.length, scrolls: iterations, stopReason };
+    logLine(`Scan complete — ${fmt(State.items.length)} item(s) collected in ${fmt(iterations)} scroll(s) (${stopReason})${skipped ? ` (skipped ${fmt(skipped)} not yours)` : ''}.`, 'ok');
     renderPool();
     if (!silent) applyFilters();
     return !State.abort;
@@ -3217,7 +3248,7 @@
     while (Date.now() < deadline) {
       const h = detectHandle();
       if (h) State.handle = h;
-      if (State.handle && document.querySelector('article[data-testid="tweet"], article[role="article"], main')) {
+      if (State.handle && document.querySelector(POST_SELECTOR + ', main')) {
         await sleep(300);
         return;
       }
