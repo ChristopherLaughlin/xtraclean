@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "XtraClean — Bulk Delete X / Twitter Activity",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "description": "Bulk-delete X/Twitter posts, replies, reposts, likes & DMs in 3 guided steps. Dry-run preview, privacy scan & local backup.",
   "permissions": ["storage", "alarms", "notifications"],
   "host_permissions": [
