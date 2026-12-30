@@ -217,8 +217,49 @@
     return Math.round(ms * (0.6 + Math.random() * 0.8));
   }
 
+  const CUSTOM_MIN_SEC = 0.3;
+  const CUSTOM_MAX_SEC = 60;
+
+  // Validate a custom delay range (seconds). If min > max the values are swapped.
+  // Returns { ok, min, max, swapped, error }; min/max are always usable numbers.
+  function validateCustomRange(minSec, maxSec) {
+    const lo0 = Number(minSec);
+    const hi0 = Number(maxSec);
+    if (minSec === '' || maxSec === '' || minSec == null || maxSec == null || !Number.isFinite(lo0) || !Number.isFinite(hi0)) {
+      return { ok: false, min: 4, max: 9, swapped: false, error: 'Enter numbers for Min and Max seconds.' };
+    }
+    let lo = lo0;
+    let hi = hi0;
+    let swapped = false;
+    if (lo > hi) { lo = hi0; hi = lo0; swapped = true; }
+    if (lo < CUSTOM_MIN_SEC) {
+      return { ok: false, min: CUSTOM_MIN_SEC, max: Math.min(Math.max(hi, CUSTOM_MIN_SEC), CUSTOM_MAX_SEC), swapped, error: `Min must be at least ${CUSTOM_MIN_SEC}s.` };
+    }
+    if (hi > CUSTOM_MAX_SEC) {
+      return { ok: false, min: Math.min(lo, CUSTOM_MAX_SEC), max: CUSTOM_MAX_SEC, swapped, error: `Max must be at most ${CUSTOM_MAX_SEC}s.` };
+    }
+    return { ok: true, min: lo, max: hi, swapped, error: '' };
+  }
+
+  // Uniformly random wait in ms between min and max seconds.
+  function customRandomDelay(minSec, maxSec, rng) {
+    const v = validateCustomRange(minSec, maxSec);
+    const r = typeof rng === 'function' ? rng() : Math.random();
+    return Math.round((v.min + r * (v.max - v.min)) * 1000);
+  }
+
+  function formatCustomRange(minSec, maxSec) {
+    const v = validateCustomRange(minSec, maxSec);
+    return `random ${v.min.toFixed(1)}–${v.max.toFixed(1)}s`;
+  }
+
   const api = {
     MAX_REGEX_LEN,
+    CUSTOM_MIN_SEC,
+    CUSTOM_MAX_SEC,
+    validateCustomRange,
+    customRandomDelay,
+    formatCustomRange,
     itemKey,
     cutoffDate,
     parseProtectedIds,

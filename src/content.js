@@ -1,5 +1,5 @@
 /* ============================================================================
- * XtraClean v3.1.1— Guided, effortless, 100% local X / Twitter cleaner.
+ * XtraClean v3.2.0— Guided, effortless, 100% local X / Twitter cleaner.
  *
  * Designed for complete first-time clarity:
  *   Step ① Pick a plain-English goal (auto-navigates & scans for you)
@@ -12,7 +12,7 @@
   'use strict';
   if (window.__xtracleanLoaded) return;
   window.__xtracleanLoaded = true;
-  const VERSION = '3.1.1';
+  const VERSION = '3.2.0';
   console.log('%c[XtraClean] v' + VERSION + ' content script loaded on ' + location.host, 'color:#2dd4bf');
 
   const MODS = globalThis.__XCModules || {};
@@ -28,7 +28,7 @@
     return;
   }
 
-  const { itemKey, cutoffDate, parseProtectedIds, addProtectedId, validateRegex, buildMatcher, summarizeItems, PRESETS, SPEED_PRESETS, formatDelayRange, randomizedDelay } = FiltersMod;
+  const { itemKey, cutoffDate, parseProtectedIds, addProtectedId, validateRegex, buildMatcher, summarizeItems, PRESETS, SPEED_PRESETS, formatDelayRange, randomizedDelay, validateCustomRange, customRandomDelay, formatCustomRange } = FiltersMod;
   const { escapeHtml, itemUrl, buildJsonBackup, buildCsvBackup, buildArchiveHTML, buildWipeReport } = ExportMod;
   const { getCookie, selfUserId, rateReset, OPS } = XApiMod;
   const { GOALS, getGoal, needsNavigationForGoal, describeSelection, describeAutoClean, humanizeError, suggestNextStep } = UxMod;
@@ -164,8 +164,32 @@
   let aiBusy = false;
   let aiAbort = false;
 
+  function normalizeCustomDelay() {
+    Settings.speedMode = Settings.speedMode === 'custom' ? 'custom' : 'preset';
+    const v = validateCustomRange(Settings.customMinSec, Settings.customMaxSec);
+    Settings.customMinSec = v.min;
+    Settings.customMaxSec = v.max;
+  }
+
+  // Wait before the next action. Custom: uniform random in [min,max], never shorter than the
+  // rate-limit pacing suggestion. Presets: unchanged (base delay with 0.6-1.4x jitter).
+  function nextActionDelayMs(op) {
+    if (Settings.speedMode === 'custom') {
+      return Math.max(customRandomDelay(Settings.customMinSec, Settings.customMaxSec), api.suggestedPacingMs(op, 0));
+    }
+    return randomizedDelay(api.suggestedPacingMs(op, Settings.delayMs));
+  }
+
+  function delayHintText() {
+    const range = Settings.speedMode === 'custom' ? formatCustomRange(Settings.customMinSec, Settings.customMaxSec) : formatDelayRange(Settings.delayMs);
+    return range + ' · Auto-slows if X throttles you.';
+  }
+
   const Settings = {
     delayMs: 1200,
+    speedMode: 'preset',
+    customMinSec: 4,
+    customMaxSec: 9,
     dryRun: false,
     dateFrom: '',
     dateTo: '',
@@ -243,6 +267,7 @@
         if (savedTypes && typeof savedTypes === 'object' && !Array.isArray(savedTypes)) Settings.types = { ...Settings.types, ...savedTypes };
         if (savedAuto && typeof savedAuto === 'object' && !Array.isArray(savedAuto)) Settings.autoClean = { ...Settings.autoClean, ...savedAuto };
         Settings.delayMs = clamp(parseInt(Settings.delayMs, 10) || 1200, 300, 10000);
+        normalizeCustomDelay();
       }
       if (typeof data[DELETED_KEY] === 'string' && data[DELETED_KEY]) {
         for (const k of data[DELETED_KEY].split('\n')) if (k) State.deletedKeys.add(k);
@@ -1254,8 +1279,7 @@
         }
         renderRun();
         updateFabBadge();
-        const baseMs = api.suggestedPacingMs(lastOp, Settings.delayMs);
-        await abortableSleep(randomizedDelay(baseMs));
+        await abortableSleep(nextActionDelayMs(lastOp));
       }
 
       if (!dry) saveDeletedKeys();
@@ -1950,7 +1974,13 @@
                 <button type="button" data-speed="stealth">🐢 Gentle</button>
                 <button type="button" data-speed="safe" class="on">🛡️ Balanced</button>
                 <button type="button" data-speed="fast">⚡ Fast</button>
+                <button type="button" data-speed="custom">⚙️ Custom</button>
               </div>
+              <div id="customDelayBox" style="display:none; gap:8px; margin-bottom:6px;">
+                <label class="f" for="customMin" style="margin:0;">Min seconds <input type="number" id="customMin" min="0.3" max="60" step="0.1" value="4" style="width:70px;"></label>
+                <label class="f" for="customMax" style="margin:0;">Max seconds <input type="number" id="customMax" min="0.3" max="60" step="0.1" value="9" style="width:70px;"></label>
+              </div>
+              <div class="hint" id="customDelayErr" role="alert" style="color:#f87171; display:none;"></div>
               <div class="hint" id="delayVal">1.2s (random 0.7–1.7s) · Automatically slows down if X rate limits you.</div>
               <input type="range" id="delay" min="300" max="4000" step="100" value="1200" style="width:100%; accent-color:#2dd4bf; margin-top:6px;">
               <label class="chk" style="margin-top:6px;"><input type="checkbox" id="dryRun"> 🧪 Safe test mode (simulate without deleting)</label>
@@ -2389,19 +2419,38 @@
     // Speed presets & slider
     root.querySelectorAll('#speedSeg button').forEach((b) => {
       b.onclick = () => {
+        if (b.dataset.speed === 'custom') {
+          Settings.speedMode = 'custom';
+          syncCustomDelayUI();
+          saveSettingsOnly();
+          return;
+        }
         const sp = SPEED_PRESETS[b.dataset.speed];
         if (!sp) return;
+        Settings.speedMode = 'preset';
         Settings.delayMs = sp.delayMs;
-        $('#delay', root).value = sp.delayMs;
-        $('#delayVal', root).textContent = formatDelayRange(sp.delayMs) + ' · Auto-slows if X throttles you.';
-        root.querySelectorAll('#speedSeg button').forEach((x) => x.classList.toggle('on', x === b));
+        syncCustomDelayUI();
         saveSettingsOnly();
       };
     });
+    const onCustomInput = () => {
+      const v = validateCustomRange($('#customMin', root).value, $('#customMax', root).value);
+      const err = $('#customDelayErr', root);
+      err.textContent = v.error;
+      err.style.display = v.ok ? 'none' : '';
+      if (!v.ok) return; // keep the last valid values until the input is valid
+      Settings.customMinSec = v.min;
+      Settings.customMaxSec = v.max;
+      if (v.swapped) { $('#customMin', root).value = v.min; $('#customMax', root).value = v.max; }
+      $('#delayVal', root).textContent = delayHintText();
+      saveSettingsOnly();
+    };
+    $('#customMin', root).addEventListener('input', onCustomInput);
+    $('#customMax', root).addEventListener('input', onCustomInput);
     $('#delay', root).addEventListener('input', (e) => {
       Settings.delayMs = clamp(parseInt(e.target.value, 10) || 1200, 300, 10000);
-      $('#delayVal', root).textContent = formatDelayRange(Settings.delayMs) + ' · Auto-slows if X throttles you.';
-      syncSpeedButtons();
+      Settings.speedMode = 'preset';
+      syncCustomDelayUI();
       saveSettingsOnly();
     });
     $('#dryRun', root).addEventListener('change', (e) => {
@@ -2642,6 +2691,10 @@
           if (typeof ac.keyword === 'string') Settings.autoClean.keyword = ac.keyword.slice(0, 200);
         }
         if ('delayMs' in src) Settings.delayMs = clamp(parseInt(src.delayMs, 10) || 1200, 300, 10000);
+        if (src.speedMode === 'custom' || src.speedMode === 'preset') Settings.speedMode = src.speedMode;
+        if ('customMinSec' in src) Settings.customMinSec = src.customMinSec;
+        if ('customMaxSec' in src) Settings.customMaxSec = src.customMaxSec;
+        normalizeCustomDelay();
         for (const k of ['dryRun', 'useRegex', 'deleteLikes', 'deleteTweets', 'protectPinned']) {
           if (k in src) Settings[k] = !!src[k];
         }
@@ -2718,8 +2771,27 @@
     if (!root) return;
     root.querySelectorAll('#speedSeg button').forEach((b) => {
       const sp = SPEED_PRESETS[b.dataset.speed];
-      b.classList.toggle('on', !!sp && sp.delayMs === Settings.delayMs);
+      const on = b.dataset.speed === 'custom' ? Settings.speedMode === 'custom' : Settings.speedMode !== 'custom' && !!sp && sp.delayMs === Settings.delayMs;
+      b.classList.toggle('on', on);
     });
+  }
+
+  function syncCustomDelayUI() {
+    if (!root) return;
+    const custom = Settings.speedMode === 'custom';
+    const box = $('#customDelayBox', root);
+    if (box) box.style.display = custom ? 'flex' : 'none';
+    const sl = $('#delay', root);
+    if (sl) { sl.value = Settings.delayMs; sl.style.display = custom ? 'none' : ''; }
+    const mi = $('#customMin', root);
+    const ma = $('#customMax', root);
+    if (mi) mi.value = Settings.customMinSec;
+    if (ma) ma.value = Settings.customMaxSec;
+    const err = $('#customDelayErr', root);
+    if (err) { err.textContent = ''; err.style.display = 'none'; }
+    const hint = $('#delayVal', root);
+    if (hint) hint.textContent = delayHintText();
+    syncSpeedButtons();
   }
 
   function syncQuickAgeChips() {
@@ -2743,8 +2815,7 @@
     set('useRegex', Settings.useRegex); set('keepAbove', Settings.keepAboveLikes);
     set('mediaFilter', Settings.mediaFilter); set('protectPinned', Settings.protectPinned);
     set('protectIds', Settings.protectIds); set('delay', Settings.delayMs); set('dryRun', Settings.dryRun);
-    $('#delayVal', root).textContent = formatDelayRange(Settings.delayMs) + ' · Auto-slows if X throttles you.';
-    syncSpeedButtons();
+    syncCustomDelayUI();
     syncQuickAgeChips();
     root.querySelectorAll('#typeChips .chip').forEach((c) => {
       const on = c.dataset.type ? !!Settings.types[c.dataset.type] : c.dataset.kind === 'like' ? !!Settings.deleteLikes : false;

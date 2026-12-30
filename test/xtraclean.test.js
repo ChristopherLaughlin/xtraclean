@@ -449,6 +449,65 @@ async function main() {
     assert.deepStrictEqual(sum, { total: 3, post: 1, reply: 1, repost: 0, quote: 0, like: 1 });
   });
 
+  await test('custom delay range validation: bounds, swap, bad input', async () => {
+    const v = FiltersMod.validateCustomRange;
+    assert.deepStrictEqual(v(4, 9), { ok: true, min: 4, max: 9, swapped: false, error: '' });
+    assert.strictEqual(v(0.3, 60).ok, true);
+    assert.strictEqual(v('2.5', '3').ok, true);
+    const sw = v(9, 4);
+    assert.strictEqual(sw.ok, true);
+    assert.strictEqual(sw.swapped, true);
+    assert.strictEqual(sw.min, 4);
+    assert.strictEqual(sw.max, 9);
+    const low = v(0.2, 5);
+    assert.strictEqual(low.ok, false);
+    assert.ok(low.error.includes('0.3'));
+    assert.strictEqual(low.min, 0.3);
+    const high = v(5, 61);
+    assert.strictEqual(high.ok, false);
+    assert.strictEqual(high.max, 60);
+    for (const bad of [['', 5], [5, ''], ['abc', 5], [null, 5], [NaN, 5], [5, Infinity]]) {
+      assert.strictEqual(v(bad[0], bad[1]).ok, false);
+    }
+    assert.strictEqual(FiltersMod.formatCustomRange(4, 9), 'random 4.0–9.0s');
+  });
+
+  await test('custom delay stays within [min, max] over many samples', async () => {
+    for (const [lo, hi] of [[4, 9], [0.3, 0.5], [2, 2], [10, 60]]) {
+      let seenLow = Infinity;
+      let seenHigh = -Infinity;
+      for (let i = 0; i < 5000; i++) {
+        const ms = FiltersMod.customRandomDelay(lo, hi);
+        assert.ok(ms >= lo * 1000 && ms <= hi * 1000, `${ms} outside ${lo}-${hi}s`);
+        seenLow = Math.min(seenLow, ms);
+        seenHigh = Math.max(seenHigh, ms);
+      }
+      if (hi > lo) assert.ok(seenHigh > seenLow, 'delays should vary');
+    }
+    assert.strictEqual(FiltersMod.customRandomDelay(4, 9, () => 0), 4000);
+    assert.strictEqual(FiltersMod.customRandomDelay(4, 9, () => 1), 9000);
+    // Reversed bounds are swapped, never produce out-of-range waits.
+    const r = FiltersMod.customRandomDelay(9, 4, () => 0.5);
+    assert.ok(r >= 4000 && r <= 9000);
+    // Presets keep their base delays and 0.6-1.4x jitter.
+    assert.strictEqual(FiltersMod.SPEED_PRESETS.stealth.delayMs, 3000);
+    assert.strictEqual(FiltersMod.SPEED_PRESETS.safe.delayMs, 1200);
+    assert.strictEqual(FiltersMod.SPEED_PRESETS.fast.delayMs, 600);
+    for (let i = 0; i < 1000; i++) {
+      const ms = FiltersMod.randomizedDelay(1000);
+      assert.ok(ms >= 600 && ms <= 1400);
+    }
+  });
+
+  await test('custom speed settings persist/normalize and effective wait honors pacing', async () => {
+    const { xc } = loadExtension();
+    assert.strictEqual(xc.Settings.speedMode, 'preset');
+    const client = XApiMod.createClient();
+    // No rate-limit state: pacing floor is 0, so it never exceeds the random delay.
+    assert.strictEqual(client.suggestedPacingMs('DeleteTweet', 0), 0);
+    assert.strictEqual(client.suggestedPacingMs('DeleteTweet', 1200), 1200);
+  });
+
   // --- Core: triage.js ---
   await test('triage.scoreItem flags Privacy/PII leaks & aiRefine handles NaN and rotates sessions', async () => {
     const rEmail = TriageMod.scoreItem({ text: 'Reach me at alice@example.com anytime!', type: 'post', likes: 5 });

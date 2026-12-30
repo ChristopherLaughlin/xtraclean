@@ -57,7 +57,7 @@ Every other tool either charges $7–$94/month, makes you grant a third party wr
 1. Go to **[x.com](https://x.com)** (signed in) and click the **XtraClean** toolbar icon or floating bottom-right button (or press `Alt+Shift+X` / `Option+Shift+X`).
 2. **Step 1 — Pick a goal:** Tap a plain-English goal (*Fresh start 30d+*, *Clear old history 1y+*, *Find embarrassing or private posts*, *Delete all posts*, *Delete all replies*, *Unlike everything*, or *Wipe everything*). XtraClean opens the right X page and scans automatically. Have 3,200+ posts? Expand **Import your X Archive** and drop your `.zip` directly (no unzipping needed).
 3. **Step 2 — Review & back up:** Inspect matched posts, click **Keep** on anything to protect forever, optionally expand **Fine-tune what's included**, and download an offline **HTML / CSV / JSON** backup in one click.
-4. **Step 3 — Clean safely:** Pick your speed (*Gentle / Balanced / Fast*), optionally run **🧪 Safe test mode (Dry Run)** first, then start. Click **Pause** anytime to close Chrome and resume later.
+4. **Step 3 — Clean safely:** Pick your speed (*Gentle / Balanced / Fast*, or **Custom** to set your own Min–Max seconds, 0.3–60s). Delays are always randomized, so actions don't happen at a fixed rhythm, and XtraClean still slows down automatically if X rate limits you. Optionally run **🧪 Safe test mode (Dry Run)** first, then start. Click **Pause** anytime to close Chrome and resume later.
 
 ### The five tabs
 
@@ -104,6 +104,9 @@ bash build.sh
 - This is an independent tool, not affiliated with or endorsed by X Corp.
 
 ## Changelog
+
+### v3.2.0
+- New **Custom** speed in Step 3: set your own Min/Max seconds (0.3–60s) for the random delay between actions. Gentle / Balanced / Fast are unchanged. Rate-limit pacing still applies on top.
 
 ### v3.1.1
 - Fixed live scan collecting 0 items on X's current frontend (`div[role="article"]` posts; time derived from the post ID, text/repost/pinned fallbacks). Thanks to @LocalITPro for the report and analysis (#12).
